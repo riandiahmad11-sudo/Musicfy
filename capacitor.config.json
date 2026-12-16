@@ -1,0 +1,13 @@
+{
+  "appId": "com.musicfy.app",
+  "appName": "Musicfy",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0D0E12"
+  }
+}

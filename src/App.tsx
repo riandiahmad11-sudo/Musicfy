@@ -3933,9 +3933,22 @@ export default function App() {
 
   // Sync MediaSession Metadata & PlaybackState across all devices (Android, iOS, macOS, Windows)
   useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
+    if (!('mediaSession' in navigator)) {
+      if (!currentTrack) {
+        window.MusicfyNativeBg?.stopPlayback?.();
+      } else {
+        window.MusicfyNativeBg?.syncState?.(
+          isPlaying,
+          currentTrack.title,
+          currentTrack.artist,
+          currentTrack.album || 'Musicfy'
+        );
+      }
+      return;
+    }
     if (!currentTrack) {
       navigator.mediaSession.playbackState = 'none';
+      window.MusicfyNativeBg?.stopPlayback?.();
       return;
     }
 
@@ -3958,6 +3971,13 @@ export default function App() {
       ],
     });
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+
+    window.MusicfyNativeBg?.syncState?.(
+      isPlaying,
+      currentTrack.title,
+      currentTrack.artist,
+      currentTrack.album || 'Musicfy'
+    );
 
     if (typeof navigator.mediaSession.setPositionState === 'function') {
       const dur = durationRef.current || currentTrack.durationSec || 0;
@@ -4028,6 +4048,51 @@ export default function App() {
       const offset = details.seekOffset || 10;
       handleSeek(Math.min(durationRef.current || currentTimeRef.current + offset, currentTimeRef.current + offset));
     });
+
+    const handleNativeMediaAction = (event: Event) => {
+      const action = (event as CustomEvent<string>).detail;
+      if (action === 'toggle') {
+        if (isPlayingRef.current) {
+          userPausedRef.current = true;
+          pausedByBackgroundRef.current = false;
+        } else {
+          userPausedRef.current = false;
+          pausedByBackgroundRef.current = false;
+        }
+        void handleTogglePlay();
+      } else if (action === 'play') {
+        userPausedRef.current = false;
+        pausedByBackgroundRef.current = false;
+        if (!isPlayingRef.current) void handleTogglePlay();
+      } else if (action === 'pause') {
+        userPausedRef.current = true;
+        pausedByBackgroundRef.current = false;
+        if (isPlayingRef.current) void handleTogglePlay();
+      } else if (action === 'prev') {
+        handlePrev();
+      } else if (action === 'next') {
+        handleNext();
+      } else if (action === 'stop') {
+        userPausedRef.current = true;
+        pausedByBackgroundRef.current = false;
+        stopBgKeepAlive();
+        if (activeEngineRef.current === 'stream' && ytReadyRef.current && ytPlayerRef.current) {
+          try {
+            ytPlayerRef.current.pauseVideo?.();
+          } catch {
+            // ignore
+          }
+        } else if (audioRef.current) {
+          audioRef.current.pause();
+        }
+        setIsPlaying(false);
+      }
+    };
+
+    window.addEventListener('musicfy-native-media-action', handleNativeMediaAction);
+    return () => {
+      window.removeEventListener('musicfy-native-media-action', handleNativeMediaAction);
+    };
   }, [handleTogglePlay, handlePrev, handleNext, handleSeek, stopBgKeepAlive]);
 
   // Screen Wake Lock & Cross-Device Background Audio Continuity
@@ -4063,6 +4128,19 @@ export default function App() {
           if (audioRef.current && audioRef.current.paused) {
             await audioRef.current.play().catch(() => {});
           }
+          window.setTimeout(() => {
+            if (
+              document.visibilityState === 'hidden' &&
+              activeEngineRef.current === 'audio' &&
+              !userPausedRef.current &&
+              !videoClipOpenRef.current &&
+              audioRef.current &&
+              audioRef.current.paused &&
+              !audioRef.current.ended
+            ) {
+              void audioRef.current.play().catch(() => {});
+            }
+          }, 220);
         } else if (activeEngineRef.current === 'stream') {
           window.setTimeout(() => {
             if (

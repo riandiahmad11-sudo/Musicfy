@@ -160,22 +160,50 @@ async function startServer() {
       existing.count += 1;
     }
 
-    // Verify same-origin on mutating API calls when Origin header is present
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-      const originHeader = req.headers.origin;
-      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-        .split(',')[0]
-        .trim()
-        .toLowerCase();
-      if (originHeader && expectedHost) {
-        try {
-          const originHost = new URL(originHeader).host.toLowerCase();
-          if (originHost !== expectedHost) {
-            return res.status(403).json({ error: 'Asal permintaan tidak diizinkan.' });
-          }
-        } catch {
-          return res.status(403).json({ error: 'Asal permintaan tidak valid.' });
-        }
+    const originHeader = req.headers.origin;
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const extraOrigins = new Set(
+      String(process.env.ALLOWED_ORIGIN || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const isCapacitorOrigin =
+      originHeader === 'https://localhost' ||
+      originHeader === 'http://localhost' ||
+      originHeader === 'capacitor://localhost';
+    let isAllowedOrigin = false;
+    if (originHeader) {
+      try {
+        const originUrl = new URL(originHeader);
+        const originHost = originUrl.host.toLowerCase();
+        isAllowedOrigin =
+          isCapacitorOrigin ||
+          (Boolean(expectedHost) && originHost === expectedHost) ||
+          extraOrigins.has(originHeader.toLowerCase()) ||
+          extraOrigins.has(originHost);
+      } catch {
+        isAllowedOrigin = false;
+      }
+      if (isAllowedOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', originHeader);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range');
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+
+    // Verify same-origin or trusted app origin on mutating API calls when Origin header is present
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      if (originHeader && expectedHost && !isAllowedOrigin) {
+        return res.status(403).json({ error: 'Asal permintaan tidak diizinkan.' });
       }
     }
 
