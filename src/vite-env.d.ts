@@ -12,6 +12,13 @@ interface MusicfyNativeBgBridge {
   openExternalUrl?: (url: string) => void;
   consumePendingAuthToken?: () => string;
   consumePendingAuthError?: () => string;
+  resolveMediaAsync?: (
+    requestId: string,
+    query: string,
+    skipCsv: string,
+    targetDurationSec: number,
+    preferAlt: boolean
+  ) => void;
 }
 
 interface Window {

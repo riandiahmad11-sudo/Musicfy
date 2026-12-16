@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { AudioQuality } from '../types';
+import { PendingAppUpdate } from '../hooks/useAppPWA';
 
 export const ACCOUNT_MOOD_OPTIONS = [
   'Santai & Akustik',
@@ -57,6 +58,9 @@ interface AccountProfileModalProps {
   saving?: boolean;
   appVersion?: string;
   checkingUpdate?: boolean;
+  pendingUpdate?: PendingAppUpdate | null;
+  applyingUpdate?: boolean;
+  onApplyUpdate?: () => void;
   onCheckForUpdates?: () => void;
   onClose: () => void;
   onSavePersonalization: (payload: {
@@ -84,6 +88,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = React.mem
   saving = false,
   appVersion,
   checkingUpdate = false,
+  pendingUpdate = null,
+  applyingUpdate = false,
+  onApplyUpdate,
   onCheckForUpdates,
   onClose,
   onSavePersonalization,
@@ -305,20 +312,78 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = React.mem
             </div>
 
             {appVersion && (
-              <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-neutral-500 dark:text-neutral-400 font-mono-tabular">
-                  Versi Aplikasi: v{appVersion}
-                </span>
-                {onCheckForUpdates && (
-                  <button
-                    type="button"
-                    disabled={checkingUpdate}
-                    onClick={onCheckForUpdates}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:border-[#FF5A00] hover:text-[#FF5A00] disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                    <span>{checkingUpdate ? 'Memeriksa...' : 'Cek Pembaruan'}</span>
-                  </button>
+              <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
+                {pendingUpdate ? (
+                  <div className="rounded-xl border border-[#FF5A00]/45 bg-[#FF5A00]/8 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[#FF5A00] flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                          <span>Update Tersedia · v{pendingUpdate.nextVersion}</span>
+                        </p>
+                        <p className="text-[11px] text-neutral-600 dark:text-neutral-300 mt-1">
+                          {pendingUpdate.notes}
+                        </p>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono-tabular mt-1">
+                          Terpasang: v{pendingUpdate.currentVersion} → Terbaru: v{pendingUpdate.nextVersion}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onApplyUpdate && (
+                        <button
+                          type="button"
+                          disabled={applyingUpdate}
+                          onClick={onApplyUpdate}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FF5A00] hover:bg-[#E04F00] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${applyingUpdate ? 'animate-spin' : ''}`} />
+                          <span>
+                            {applyingUpdate
+                              ? 'Memperbarui...'
+                              : pendingUpdate.isApkUpdate
+                              ? `Unduh & Perbarui ke v${pendingUpdate.nextVersion}`
+                              : pendingUpdate.currentVersion === pendingUpdate.nextVersion
+                              ? 'Perbarui Sekarang'
+                              : `Perbarui ke v${pendingUpdate.nextVersion}`}
+                          </span>
+                        </button>
+                      )}
+                      {onCheckForUpdates && (
+                        <button
+                          type="button"
+                          disabled={checkingUpdate}
+                          onClick={onCheckForUpdates}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:border-[#FF5A00] hover:text-[#FF5A00] disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                          <span>{checkingUpdate ? 'Memeriksa...' : 'Cek Ulang'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs text-neutral-500 dark:text-neutral-400 font-mono-tabular">
+                        Versi Aplikasi: v{appVersion}
+                      </span>
+                      <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">
+                        Sudah versi terbaru
+                      </p>
+                    </div>
+                    {onCheckForUpdates && (
+                      <button
+                        type="button"
+                        disabled={checkingUpdate}
+                        onClick={onCheckForUpdates}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:border-[#FF5A00] hover:text-[#FF5A00] disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                        <span>{checkingUpdate ? 'Memeriksa...' : 'Cek Pembaruan'}</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}

@@ -123,6 +123,13 @@ import {
   PWAInstallButton,
 } from './components/PWAInstallAndUpdate';
 import { cloakArtworkUrl, cloakAudioUrl, decodeMediaRef, hasBackendApiProxy, isNativeAndroidApk } from './utils/mediaCloak';
+import {
+  fetchArtistDiscographyClient,
+  fetchDailyViralChartClient,
+  resolveFullTrackCandidates,
+  resolveKaraokeTrackRef,
+  searchMusicCatalogClient,
+} from './utils/mediaResolverClient';
 import { fetchLyricsWithFallback } from './utils/lyricsClient';
 import { audioVocalRemover } from './utils/vocalRemover';
 
@@ -217,6 +224,7 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const {
     currentVersion: appVersion,
+    pendingUpdate: pendingAppUpdate,
     visibleUpdate: visibleAppUpdate,
     applyingUpdate: applyingAppUpdate,
     checkingUpdate: checkingAppUpdate,
@@ -875,29 +883,13 @@ export default function App() {
 
       setDailyViralLoading(true);
       try {
-        const res = await fetch(
-          `/api/charts/daily-viral?date=${encodeURIComponent(todayKey)}${force ? `&force=1&t=${Date.now()}` : ''}`,
-          force ? { cache: 'no-store' } : undefined
-        );
-        if (!res.ok) {
+        const data = await fetchDailyViralChartClient(todayKey, force);
+        if (!data) {
           if (force) {
             showToast('Gagal memperbarui Update Harian. Silakan coba lagi.');
           }
           return;
         }
-        const data = (await res.json()) as {
-          dateKey?: string;
-          tracks?: Array<{
-            id: string;
-            title: string;
-            artist: string;
-            album: string;
-            genre: string;
-            durationSec: number;
-            releaseYear: number;
-            coverUrl?: string;
-          }>;
-        };
         const resolvedDateKey = data.dateKey || todayKey;
         if (Array.isArray(data.tracks) && data.tracks.length > 0) {
           applyDailyViralTracks(resolvedDateKey, data.tracks);
@@ -2277,50 +2269,43 @@ export default function App() {
                   return;
                 }
 
-                // 2. Otherwise query server for embed-friendly lyric/audio alternatives
+                // 2. Otherwise resolve embed-friendly lyric/audio alternatives (backend proxy OR native Android/CORS mirrors)
                 if (failedSet.size < 8) {
                   setTrackLoading(true);
                   try {
-                    const res = await fetch(
-                      `/api/dsp/resolve?q=${encodeURIComponent(`${trk.title} ${trk.artist}`)}&duration=${Math.round(trk.durationSec || 0)}&alt=1&skip=${encodeURIComponent(
-                        Array.from(failedSet).join(',')
-                      )}`
-                    );
+                    const data = await resolveFullTrackCandidates(`${trk.title} ${trk.artist}`, {
+                      durationSec: trk.durationSec,
+                      skipRefs: failedSet,
+                      preferAlt: true,
+                    });
                     if (playRequestIdRef.current !== reqId || activeTrackRef.current?.id !== trk.id) {
                       return;
                     }
-                    if (res.ok) {
-                      const data = (await res.json()) as {
-                        mediaRef?: string | null;
-                        durationSec?: number | null;
-                        candidates?: Array<{ ref: string; durationSec?: number }>;
-                      };
-                      const freshCands = (data.candidates ?? []).filter((c) => !failedSet.has(c.ref));
-                      if (freshCands.length > 0) {
-                        ytCandidatesCacheRef.current[trk.id] = freshCands;
-                      }
-                      const nextRef =
-                        freshCands[0]?.ref ||
-                        (data.mediaRef && !failedSet.has(data.mediaRef) ? data.mediaRef : null);
-                      const nextDur = freshCands[0]?.durationSec ?? data.durationSec ?? undefined;
-                      const decodedNext = decodeMediaRef(nextRef);
+                    const freshCands = (data.candidates ?? []).filter((c) => !failedSet.has(c.ref));
+                    if (freshCands.length > 0) {
+                      ytCandidatesCacheRef.current[trk.id] = freshCands;
+                    }
+                    const nextRef =
+                      freshCands[0]?.ref ||
+                      (data.mediaRef && !failedSet.has(data.mediaRef) ? data.mediaRef : null);
+                    const nextDur = freshCands[0]?.durationSec ?? data.durationSec ?? undefined;
+                    const decodedNext = decodeMediaRef(nextRef);
 
-                      if (nextRef && decodedNext) {
-                        resolvedYtCacheRef.current[trk.id] = {
-                          ref: nextRef,
-                          durationSec: nextDur,
-                        };
-                        if (nextDur) setDuration(nextDur);
-                        currentYtVideoIdRef.current = nextRef;
-                        cuedRetryCountRef.current = 0;
-                        try {
-                          ytPlayerRef.current?.loadVideoById?.(decodedNext, 0);
-                          armStreamStartWatchdog(reqId);
-                        } catch {
-                          // ignore
-                        }
-                        return;
+                    if (nextRef && decodedNext) {
+                      resolvedYtCacheRef.current[trk.id] = {
+                        ref: nextRef,
+                        durationSec: nextDur,
+                      };
+                      if (nextDur) setDuration(nextDur);
+                      currentYtVideoIdRef.current = nextRef;
+                      cuedRetryCountRef.current = 0;
+                      try {
+                        ytPlayerRef.current?.loadVideoById?.(decodedNext, 0);
+                        armStreamStartWatchdog(reqId);
+                      } catch {
+                        // ignore
                       }
+                      return;
                     }
                   } catch {
                     // ignore network error
@@ -2434,13 +2419,7 @@ export default function App() {
       return cached.ref;
     }
     try {
-      const params = new URLSearchParams({
-        q: `${track.title} ${track.artist}`,
-        duration: String(Math.round(track.durationSec || 0)),
-      });
-      const res = await fetch(`/api/dsp/karaoke?${params.toString()}`);
-      if (!res.ok) return null;
-      const data = (await res.json()) as { mediaRef?: string | null; durationSec?: number | null };
+      const data = await resolveKaraokeTrackRef(`${track.title} ${track.artist}`, track.durationSec);
       const ref = data.mediaRef ?? null;
       resolvedKaraokeCacheRef.current[track.id] = {
         ref,
@@ -2610,57 +2589,43 @@ export default function App() {
 
       setTrackLoading(true);
       try {
-        if (hasBackendApiProxy()) {
-          const skipParam =
-            failedSet && failedSet.size > 0 ? `&skip=${encodeURIComponent(Array.from(failedSet).join(','))}` : '';
-          const [res] = await Promise.all([
-            fetch(
-              `/api/dsp/resolve?q=${encodeURIComponent(`${nextTrack.title} ${nextTrack.artist}`)}&duration=${Math.round(nextTrack.durationSec || 0)}${skipParam}`
-            ),
-            ensureStreamPlayerReady(),
-          ]);
-          if (playRequestIdRef.current !== reqId) return;
+        const [data] = await Promise.all([
+          resolveFullTrackCandidates(`${nextTrack.title} ${nextTrack.artist}`, {
+            durationSec: nextTrack.durationSec,
+            skipRefs: failedSet,
+          }),
+          ensureStreamPlayerReady(),
+        ]);
+        if (playRequestIdRef.current !== reqId) return;
 
-          if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-            const data = (await res.json()) as {
-              mediaRef?: string | null;
-              durationSec?: number | null;
-              candidates?: Array<{ ref: string; durationSec?: number }>;
-            };
-            const validCands = (data.candidates ?? []).filter((c) => !failedSet?.has(c.ref));
-            if (validCands.length > 0) {
-              ytCandidatesCacheRef.current[nextTrack.id] = validCands;
-            }
-            const resolvedRef =
-              validCands[0]?.ref ||
-              (data.mediaRef && !failedSet?.has(data.mediaRef) ? data.mediaRef : null);
-            const resolvedDur = validCands[0]?.durationSec ?? data.durationSec ?? undefined;
+        const validCands = (data.candidates ?? []).filter((c) => !failedSet?.has(c.ref));
+        if (validCands.length > 0) {
+          ytCandidatesCacheRef.current[nextTrack.id] = validCands;
+        }
+        const resolvedRef =
+          validCands[0]?.ref ||
+          (data.mediaRef && !failedSet?.has(data.mediaRef) ? data.mediaRef : null);
+        const resolvedDur = validCands[0]?.durationSec ?? data.durationSec ?? undefined;
 
-            if (resolvedRef && decodeMediaRef(resolvedRef)) {
-              resolvedYtCacheRef.current[nextTrack.id] = {
-                ref: resolvedRef,
-                durationSec: resolvedDur,
-              };
-              if (resolvedDur) {
-                setDuration(resolvedDur);
-              }
-              await startStreamPlayback(resolvedRef);
-              return;
-            }
+        if (resolvedRef && decodeMediaRef(resolvedRef)) {
+          resolvedYtCacheRef.current[nextTrack.id] = {
+            ref: resolvedRef,
+            durationSec: resolvedDur,
+          };
+          if (resolvedDur) {
+            setDuration(resolvedDur);
           }
+          await startStreamPlayback(resolvedRef);
+          return;
         }
       } catch {
         // handled below
       }
 
       if (playRequestIdRef.current !== reqId) return;
-      if (nextTrack.streamUrl) {
-        await playHtmlAudioFallback(nextTrack, autoPlay, cloakAudioUrl(nextTrack.streamUrl), 0, reqId);
-        return;
-      }
       setTrackLoading(false);
       setIsPlaying(false);
-      showToast(`Lagu "${nextTrack.title}" belum dapat dimuat versi penuhnya. Coba putar ulang.`);
+      showToast(`Lagu "${nextTrack.title}" belum dapat dimuat versi penuhnya. Periksa koneksi lalu coba putar ulang.`);
     },
     [
       offlineMode,
@@ -2703,11 +2668,10 @@ export default function App() {
         ) {
           continue;
         }
-        void fetch(
-          `/api/dsp/resolve?q=${encodeURIComponent(`${trk.title} ${trk.artist}`)}&duration=${Math.round(trk.durationSec || 0)}`
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data: { mediaRef?: string | null; durationSec?: number | null; candidates?: Array<{ ref: string; durationSec?: number }> } | null) => {
+        void resolveFullTrackCandidates(`${trk.title} ${trk.artist}`, {
+          durationSec: trk.durationSec,
+        })
+          .then((data) => {
             if (cancelled || !data) return;
             if (Array.isArray(data.candidates) && data.candidates.length > 0) {
               ytCandidatesCacheRef.current[trk.id] = data.candidates;
@@ -3257,19 +3221,16 @@ export default function App() {
       setSelectedArtistView({ ...artist, totalTracks: artist.totalTracks ?? 0 });
       setArtistLoading(true);
       try {
-        const params = new URLSearchParams({ country: 'ID' });
-        if (artist.artistRef) params.set('artistRef', artist.artistRef);
-        if (artist.artistName) params.set('name', artist.artistName);
-        const res = await fetch(`/api/dsp/artist?${params.toString()}`);
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'Gagal memuat lagu artis/band.');
-        }
+        const data = await fetchArtistDiscographyClient({
+          artistRef: artist.artistRef,
+          artistName: artist.artistName,
+          genre: artist.genre,
+        });
         const mapped: Track[] = (data.tracks ?? []).map(mapServerTrackToTrack);
         const uniqueArtistTracks = deduplicateTracks(mapped);
         setArtistTracks(uniqueArtistTracks);
         setSelectedArtistView({
-          artistRef: data.artist?.artistRef ?? artist.artistRef,
+          artistRef: artist.artistRef,
           artistName: data.artist?.artistName || artist.artistName,
           genre: data.artist?.genre || artist.genre,
           artworkUrl: cloakArtworkUrl(data.artist?.artworkUrl) || artist.artworkUrl,
@@ -3293,14 +3254,15 @@ export default function App() {
       setDspLoading(true);
       setDspError(null);
       try {
-        const res = await fetch(`/api/dsp/search?q=${encodeURIComponent(clean)}&country=ID`);
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'Gagal mencari lagu.');
-        }
+        const data = await searchMusicCatalogClient(clean, 'ID');
         const mapped: Track[] = (data.tracks ?? []).map(mapServerTrackToTrack);
         setDspResults(deduplicateTracks(mapped));
-        setMatchedArtists(Array.isArray(data.matchedArtists) ? data.matchedArtists : []);
+        setMatchedArtists(
+          (Array.isArray(data.matchedArtists) ? data.matchedArtists : []).map((a) => ({
+            ...a,
+            genre: a.genre || 'Pop Indonesia',
+          }))
+        );
       } catch (err) {
         setDspError(err instanceof Error ? err.message : 'Gagal mencari lagu.');
       } finally {
@@ -3344,9 +3306,8 @@ export default function App() {
       const clean = queryText.trim();
       if (!clean) return;
       try {
-        const res = await fetch(`/api/dsp/search?q=${encodeURIComponent(clean)}&country=ID`);
-        const data = await res.json();
-        if (!res.ok || !Array.isArray(data.tracks) || data.tracks.length === 0) {
+        const data = await searchMusicCatalogClient(clean, 'ID');
+        if (!Array.isArray(data.tracks) || data.tracks.length === 0) {
           showToast('Lagu belum ditemukan. Coba ketik judul di pencarian utama.');
           return;
         }
@@ -3945,6 +3906,15 @@ export default function App() {
     const timer = window.setInterval(syncTick, 1000);
     return () => window.clearInterval(timer);
   }, [isPlaying, applyExactOutputVolume]);
+
+  // Ensure Android background and lockscreen playback stay active when playing
+  useEffect(() => {
+    if (isPlaying) {
+      startBgKeepAlive();
+    } else {
+      stopBgKeepAlive();
+    }
+  }, [isPlaying, startBgKeepAlive, stopBgKeepAlive]);
 
   // Sync MediaSession Metadata & PlaybackState across all devices (Android, iOS, macOS, Windows)
   useEffect(() => {
@@ -5426,7 +5396,7 @@ export default function App() {
                   type="button"
                   onClick={() => setAccountModalOpen(true)}
                   title="Profil Akun Google & Personalisasi Sumber Musik"
-                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-[#FF5A00] bg-neutral-50/70 dark:bg-[#15171E] transition-colors cursor-pointer"
+                  className="relative flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-[#FF5A00] bg-neutral-50/70 dark:bg-[#15171E] transition-colors cursor-pointer"
                 >
                   {user.photoURL ? (
                     <img
@@ -5443,6 +5413,12 @@ export default function App() {
                   <span className="hidden sm:inline text-xs font-semibold text-neutral-900 dark:text-white max-w-[140px] truncate">
                     {user.displayName || 'Akun Google'}
                   </span>
+                  {pendingAppUpdate && (
+                    <span
+                      title={`Update tersedia v${pendingAppUpdate.nextVersion}`}
+                      className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#FF5A00] ring-2 ring-white dark:ring-[#0D0E12]"
+                    />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -5493,25 +5469,45 @@ export default function App() {
             ))}
             <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-2">
               <PWAInstallButton variant="drawer" onAfterClick={() => setMobileNavOpen(false)} />
-              <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-                <span className="font-mono-tabular">Versi v{appVersion}</span>
-                <button
-                  type="button"
-                  disabled={checkingAppUpdate}
-                  onClick={() => {
-                    void checkForUpdates(true).then((status) => {
-                      if (status === 'up_to_date') {
-                        showToast(`Aplikasi sudah versi terbaru (v${appVersion}).`);
-                      } else if (status === 'error') {
-                        showToast('Gagal memeriksa pembaruan. Coba lagi.');
-                      }
-                    });
-                  }}
-                  className="inline-flex items-center gap-1 font-semibold text-[#FF5A00] hover:underline disabled:opacity-50 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3 h-3 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
-                  <span>{checkingAppUpdate ? 'Memeriksa...' : 'Cek Pembaruan'}</span>
-                </button>
+              <div className="space-y-2 px-3 py-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-tabular">Versi v{appVersion}</span>
+                  <button
+                    type="button"
+                    disabled={checkingAppUpdate}
+                    onClick={() => {
+                      void checkForUpdates(true).then((status) => {
+                        if (status === 'up_to_date') {
+                          showToast(`Aplikasi sudah versi terbaru (v${appVersion}).`);
+                        } else if (status === 'error') {
+                          showToast('Gagal memeriksa pembaruan. Coba lagi.');
+                        }
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 font-semibold text-[#FF5A00] hover:underline disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
+                    <span>{checkingAppUpdate ? 'Memeriksa...' : 'Cek Pembaruan'}</span>
+                  </button>
+                </div>
+                {pendingAppUpdate && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#FF5A00]/40 bg-[#FF5A00]/8 px-3 py-2">
+                    <span className="font-semibold text-[#FF5A00]">
+                      Update Tersedia · v{pendingAppUpdate.nextVersion}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={applyingAppUpdate}
+                      onClick={() => {
+                        setMobileNavOpen(false);
+                        void applyUpdate();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#FF5A00] hover:bg-[#E04F00] text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      {applyingAppUpdate ? 'Memproses...' : 'Perbarui'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -7951,6 +7947,9 @@ export default function App() {
         saving={savingAccountPrefs}
         appVersion={appVersion}
         checkingUpdate={checkingAppUpdate}
+        pendingUpdate={pendingAppUpdate}
+        applyingUpdate={applyingAppUpdate}
+        onApplyUpdate={() => void applyUpdate()}
         onCheckForUpdates={() => {
           void checkForUpdates(true).then((status) => {
             if (status === 'up_to_date') {

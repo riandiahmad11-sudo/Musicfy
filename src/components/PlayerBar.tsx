@@ -21,6 +21,7 @@ import {
 import { AudioQuality, PlaybackDeliveryMode, RepeatMode, Track } from '../types';
 import { formatTimeSec } from '../utils/offlineStorage';
 import { COVER_VIRAL } from '../data/catalog';
+import { AudioSpectrumVisualizer } from './AudioSpectrumVisualizer';
 
 const handleCoverImgError = (e: React.SyntheticEvent<HTMLImageElement>) => {
   const img = e.currentTarget;
@@ -632,6 +633,8 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
                 <Play className="w-4 h-4 fill-current ml-0.5" />
               )}
             </button>
+
+            <AudioSpectrumVisualizer isPlaying={isPlaying} barCount={6} height={18} className="hidden xl:flex" />
 
             <button
               type="button"

@@ -26,6 +26,7 @@ import {
 import { AudioQuality, PlaybackDeliveryMode, RepeatMode, Track } from '../types';
 import { formatTimeSec } from '../utils/offlineStorage';
 import { COVER_VIRAL } from '../data/catalog';
+import { AudioSpectrumVisualizer } from './AudioSpectrumVisualizer';
 
 interface NowPlayingModalProps {
   open: boolean;
@@ -223,6 +224,13 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(({
               {track.album ? `Album: ${track.album}` : 'Single Original'}
               {track.releaseYear ? ` · ${track.releaseYear}` : ''}
             </p>
+
+            <div className="pt-1 flex items-center justify-center sm:justify-start">
+              <div className="inline-flex items-center gap-3 px-3.5 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700">
+                <span className="text-xs font-bold text-[#FF5A00] tracking-wide uppercase">Audio Spectrum</span>
+                <AudioSpectrumVisualizer isPlaying={isPlaying} barCount={8} height={22} />
+              </div>
+            </div>
 
             {/* Clean Typographic Metadata */}
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2.5 gap-y-1 text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 pt-1">

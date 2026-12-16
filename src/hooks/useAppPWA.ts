@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
+import { isNativeAndroidApk } from '../utils/mediaCloak';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -11,6 +12,8 @@ export interface RemoteVersionInfo {
   buildId: string;
   releasedAt?: string;
   notes?: string;
+  downloadUrl?: string;
+  isApkUpdate?: boolean;
 }
 
 export interface PendingAppUpdate {
@@ -21,6 +24,41 @@ export interface PendingAppUpdate {
   notes: string;
   releasedAt?: string;
   viaServiceWorker: boolean;
+  downloadUrl?: string;
+  isApkUpdate?: boolean;
+}
+
+function normalizeSemver(raw: string): number[] {
+  return raw
+    .replace(/^v/i, '')
+    .split('+')[0]
+    .split('-')[0]
+    .split('.')
+    .map((part) => {
+      const n = Number(part.replace(/[^\d]/g, ''));
+      return Number.isFinite(n) ? n : 0;
+    });
+}
+
+export function compareSemver(a: string, b: string): number {
+  const pa = normalizeSemver(a);
+  const pb = normalizeSemver(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+function getRemotePublicWebBase(): string {
+  const raw = (
+    ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_PUBLIC_WEB_URL || '')
+      .trim() || 'https://riandiahmad11-sudo.github.io/Musicfy/'
+  );
+  return raw.endsWith('/') ? raw : `${raw}/`;
 }
 
 export const CURRENT_APP_VERSION =
@@ -228,6 +266,71 @@ export function useAppVersionUpdater() {
   }, [justUpdatedInfo]);
 
   const fetchRemoteVersion = useCallback(async (): Promise<RemoteVersionInfo | null> => {
+    const nativeApk = isNativeAndroidApk();
+
+    if (nativeApk) {
+      let pagesInfo: RemoteVersionInfo | null = null;
+      let githubInfo: RemoteVersionInfo | null = null;
+
+      await Promise.all([
+        fetch(`${getRemotePublicWebBase()}version.json?t=${Date.now()}`, {
+          cache: 'no-store',
+        })
+          .then(async (res) => {
+            if (!res.ok) return;
+            const data = (await res.json()) as Partial<RemoteVersionInfo>;
+            if (data && typeof data.version === 'string' && data.version.trim()) {
+              pagesInfo = {
+                version: data.version.trim().replace(/^v/i, ''),
+                buildId:
+                  typeof data.buildId === 'string' && data.buildId.trim()
+                    ? data.buildId.trim()
+                    : data.version.trim(),
+                releasedAt: typeof data.releasedAt === 'string' ? data.releasedAt : undefined,
+                notes: typeof data.notes === 'string' && data.notes.trim() ? data.notes.trim() : undefined,
+                downloadUrl: 'https://github.com/riandiahmad11-sudo/Musicfy/releases/latest',
+                isApkUpdate: true,
+              };
+            }
+          })
+          .catch(() => {}),
+        fetch('https://api.github.com/repos/riandiahmad11-sudo/Musicfy/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json' },
+        })
+          .then(async (res) => {
+            if (!res.ok) return;
+            const rel = (await res.json()) as {
+              tag_name?: string;
+              body?: string;
+              published_at?: string;
+              html_url?: string;
+              assets?: Array<{ name?: string; browser_download_url?: string }>;
+            };
+            const tag = (rel.tag_name || '').trim().replace(/^v/i, '');
+            if (!tag) return;
+            const apkAsset = rel.assets?.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
+            githubInfo = {
+              version: tag,
+              buildId: tag,
+              releasedAt: rel.published_at,
+              notes:
+                (rel.body || '').trim().slice(0, 220) ||
+                `Rilis APK terbaru v${tag} tersedia untuk diunduh.`,
+              downloadUrl: apkAsset?.browser_download_url || rel.html_url || 'https://github.com/riandiahmad11-sudo/Musicfy/releases/latest',
+              isApkUpdate: true,
+            };
+          })
+          .catch(() => {}),
+      ]);
+
+      if (githubInfo && pagesInfo) {
+        return compareSemver((githubInfo as RemoteVersionInfo).version, (pagesInfo as RemoteVersionInfo).version) >= 0
+          ? githubInfo
+          : pagesInfo;
+      }
+      return githubInfo ?? pagesInfo;
+    }
+
     try {
       const versionUrl = `${import.meta.env.BASE_URL}version.json?t=${Date.now()}`;
       const res = await fetch(versionUrl, {
@@ -277,8 +380,11 @@ export function useAppVersionUpdater() {
         }
 
         const isDev = import.meta.env.DEV;
-        const hasVersionBump = remote.version !== CURRENT_APP_VERSION;
-        const hasBuildChange = !isDev && remote.buildId !== CURRENT_APP_BUILD_ID;
+        const nativeApk = isNativeAndroidApk();
+        const hasVersionBump = nativeApk
+          ? compareSemver(remote.version, CURRENT_APP_VERSION) > 0
+          : remote.version !== CURRENT_APP_VERSION;
+        const hasBuildChange = !nativeApk && !isDev && remote.buildId !== CURRENT_APP_BUILD_ID;
         const hasNewVersion = hasVersionBump || hasBuildChange;
 
         if (hasNewVersion) {
@@ -305,6 +411,8 @@ export function useAppVersionUpdater() {
             notes: remote.notes || 'Pembaruan fitur dan perbaikan terbaru tersedia.',
             releasedAt: remote.releasedAt,
             viaServiceWorker: prev?.viaServiceWorker ?? false,
+            downloadUrl: remote.downloadUrl,
+            isApkUpdate: remote.isApkUpdate,
           }));
           return 'update_available';
         }
@@ -351,9 +459,9 @@ export function useAppVersionUpdater() {
     return () => window.clearTimeout(timer);
   }, [dismissUntilMs, checkForUpdates]);
 
-  // Register VitePWA Service Worker with prompt-based update notification
+  // Register VitePWA Service Worker (for web/PWA)
   useEffect(() => {
-    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator) || isNativeAndroidApk()) {
       return;
     }
 
@@ -395,20 +503,22 @@ export function useAppVersionUpdater() {
     });
 
     updateSwFnRef.current = updateSW;
+  }, [fetchRemoteVersion]);
 
-    // Initial check shortly after mount
+  // Run startup, periodic, and foreground remote update checks across both Web and Android APK
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
     const startupTimer = window.setTimeout(() => {
       void checkForUpdates(false);
     }, 2500);
 
-    // Periodic check every 2 minutes while app is open
     const pollInterval = window.setInterval(() => {
       void checkForUpdates(false);
     }, 120_000);
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        // Expire 06:00 suppression if we crossed 06:00 while app was backgrounded
         const activeDismissUntil = readDismissUntilMs();
         if (activeDismissUntil === null && dismissUntilMs !== null) {
           setDismissUntilMs(null);
@@ -426,11 +536,28 @@ export function useAppVersionUpdater() {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [checkForUpdates, dismissUntilMs, fetchRemoteVersion]);
+  }, [checkForUpdates, dismissUntilMs]);
 
   const applyUpdate = useCallback(async () => {
     if (applyingUpdate) return;
     const targetUpdate = pendingUpdate;
+
+    if (targetUpdate?.isApkUpdate && targetUpdate.downloadUrl && isNativeAndroidApk()) {
+      if (window.MusicfyNativeBg?.openExternalUrl) {
+        window.MusicfyNativeBg.openExternalUrl(targetUpdate.downloadUrl);
+      } else {
+        window.location.href = targetUpdate.downloadUrl;
+      }
+      const nextSixAm = getNextDailySixAMMs(Date.now());
+      try {
+        localStorage.setItem(UPDATE_DISMISS_UNTIL_KEY, String(nextSixAm));
+      } catch {
+        // ignore
+      }
+      setDismissUntilMs(nextSixAm);
+      return;
+    }
+
     setApplyingUpdate(true);
 
     try {

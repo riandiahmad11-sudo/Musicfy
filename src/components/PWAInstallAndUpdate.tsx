@@ -274,6 +274,8 @@ export const AppUpdatePrompt: React.FC<AppUpdatePromptProps> = ({
           <span>
             {applying
               ? 'Memperbarui...'
+              : update.isApkUpdate
+              ? `Unduh Update v${update.nextVersion}`
               : update.currentVersion === update.nextVersion
               ? 'Perbarui Sekarang'
               : `Perbarui ke v${update.nextVersion}`}
