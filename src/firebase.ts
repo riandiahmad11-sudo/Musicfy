@@ -125,6 +125,7 @@ async function signInViaNativeAndroidBrowser(): Promise<unknown> {
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let authenticatingToken = false;
     let focusGraceTimer: number | null = null;
     let pollTimer: number | null = null;
 
@@ -152,9 +153,10 @@ async function signInViaNativeAndroidBrowser(): Promise<unknown> {
     };
 
     const tryConsumeStoredToken = async () => {
-      if (settled) return;
+      if (settled || authenticatingToken) return;
       const pendingToken = nativeBridge.consumePendingAuthToken?.() || '';
       if (pendingToken) {
+        authenticatingToken = true;
         try {
           const cred = await completeNativeGoogleToken(pendingToken);
           finishResolve(cred);
@@ -175,12 +177,13 @@ async function signInViaNativeAndroidBrowser(): Promise<unknown> {
 
     const onTokenEvent = (event: Event) => {
       const detail = (event as CustomEvent<{ idToken?: string; error?: string }>).detail;
-      if (detail?.idToken) {
+      if (detail?.idToken && !authenticatingToken) {
+        authenticatingToken = true;
         void nativeBridge.consumePendingAuthToken?.();
         void completeNativeGoogleToken(detail.idToken)
           .then((cred) => finishResolve(cred))
           .catch((err) => finishReject(err));
-      } else if (detail?.error) {
+      } else if (detail?.error && !authenticatingToken) {
         void nativeBridge.consumePendingAuthError?.();
         if (detail.error === 'cancelled') {
           finishResolve(null);
@@ -196,11 +199,11 @@ async function signInViaNativeAndroidBrowser(): Promise<unknown> {
       if (focusGraceTimer !== null) window.clearTimeout(focusGraceTimer);
       focusGraceTimer = window.setTimeout(() => {
         void tryConsumeStoredToken().then(() => {
-          if (!settled) {
+          if (!settled && !authenticatingToken) {
             finishResolve(null);
           }
         });
-      }, 2200);
+      }, 2800);
     };
 
     const overallTimer = window.setTimeout(() => {

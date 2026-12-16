@@ -5253,7 +5253,11 @@ export default function App() {
       />
 
       {/* Top Navigation Bar (Clean 3-Zone Contract) */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D0E12]/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 pt-[env(safe-area-inset-top,0px)]">
+      <header className="sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-white/95 dark:bg-[#0D0E12]/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 -z-10"
+        />
         <div className="max-w-[1600px] mx-auto px-3 sm:px-6 min-h-14 sm:min-h-16 flex items-center justify-between gap-2 sm:gap-6">
           {/* Zone 1: Brand Wordmark */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -5316,70 +5320,87 @@ export default function App() {
               </button>
 
               {notifDrawerOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#15171E] shadow-xl p-4 z-50">
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-neutral-200 dark:border-neutral-800">
-                    <h3 className="font-display text-sm font-bold text-neutral-900 dark:text-white">
-                      Rilis Terbaru Artis Diikuti
-                    </h3>
-                    {unreadNotificationsCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={markAllReleasesRead}
-                        className="text-xs font-semibold text-[#FF5A00] hover:underline cursor-pointer"
-                      >
-                        Tandai terbaca
-                      </button>
-                    )}
-                  </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-neutral-200 dark:divide-neutral-800">
-                    {followedReleases.length === 0 ? (
-                      <p className="py-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
-                        Belum ada artis yang diikuti. Klik &quot;Ikuti&quot; pada artis Indonesia di Beranda untuk menerima notifikasi rilis baru.
-                      </p>
-                    ) : (
-                      followedReleases.map((rel) => {
-                        const isUnread = !readReleaseIds.includes(rel.id);
-                        return (
-                          <div key={rel.id} className="py-3 flex items-start justify-between gap-3">
-                            <div className="flex items-start gap-2.5 min-w-0">
-                              <img
-                                src={cloakArtworkUrl(rel.coverUrl) || COVER_VIRAL}
-                                alt={rel.releaseTitle}
-                                loading="lazy"
-                                decoding="async"
-                                referrerPolicy="no-referrer"
-                                onError={handleTrackImgError}
-                                className="w-10 h-10 rounded-lg object-cover shrink-0"
-                              />
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-neutral-900 dark:text-white truncate">
-                                  {rel.artistName} {isUnread ? '· Baru' : ''}
-                                </p>
-                                <p className="text-xs text-neutral-700 dark:text-neutral-300 truncate">
-                                  {rel.releaseTitle}
-                                </p>
-                                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
-                                  {rel.releaseType} · {rel.releasedAtLabel}
-                                </p>
+                <>
+                  <div
+                    className="fixed inset-0 z-40 bg-black/25 sm:bg-transparent"
+                    onClick={() => setNotifDrawerOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div className="fixed left-3 right-3 top-[calc(3.75rem+env(safe-area-inset-top,0px))] max-w-md mx-auto sm:mx-0 sm:max-w-none sm:left-auto sm:right-0 sm:top-auto sm:absolute sm:mt-2 sm:w-96 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#15171E] shadow-xl p-4 z-50">
+                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-neutral-200 dark:border-neutral-800">
+                      <h3 className="font-display text-sm font-bold text-neutral-900 dark:text-white truncate">
+                        Rilis Terbaru Artis Diikuti
+                      </h3>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {unreadNotificationsCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={markAllReleasesRead}
+                            className="text-xs font-semibold text-[#FF5A00] hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            Tandai terbaca
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setNotifDrawerOpen(false)}
+                          aria-label="Tutup notifikasi"
+                          className="p-1 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-white cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="max-h-[60vh] sm:max-h-80 overflow-y-auto divide-y divide-neutral-200 dark:divide-neutral-800">
+                      {followedReleases.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                          Belum ada artis yang diikuti. Klik &quot;Ikuti&quot; pada artis Indonesia di Beranda untuk menerima notifikasi rilis baru.
+                        </p>
+                      ) : (
+                        followedReleases.map((rel) => {
+                          const isUnread = !readReleaseIds.includes(rel.id);
+                          return (
+                            <div key={rel.id} className="py-3 flex items-start justify-between gap-3">
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <img
+                                  src={cloakArtworkUrl(rel.coverUrl) || COVER_VIRAL}
+                                  alt={rel.releaseTitle}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  onError={handleTrackImgError}
+                                  className="w-10 h-10 rounded-lg object-cover shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-neutral-900 dark:text-white truncate">
+                                    {rel.artistName} {isUnread ? '· Baru' : ''}
+                                  </p>
+                                  <p className="text-xs text-neutral-700 dark:text-neutral-300 truncate">
+                                    {rel.releaseTitle}
+                                  </p>
+                                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                                    {rel.releaseType} · {rel.releasedAtLabel}
+                                  </p>
+                                </div>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const trk = TRACKS.find((t) => t.id === rel.trackId);
+                                  if (trk) handlePlayTrack(trk);
+                                  setNotifDrawerOpen(false);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#FF5A00] hover:bg-[#E04F00] text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+                              >
+                                Putar
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const trk = TRACKS.find((t) => t.id === rel.trackId);
-                                if (trk) handlePlayTrack(trk);
-                                setNotifDrawerOpen(false);
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#FF5A00] hover:bg-[#E04F00] text-white text-[11px] font-semibold shrink-0 cursor-pointer"
-                            >
-                              Putar
-                            </button>
-                          </div>
-                        );
-                      })
-                    )}
+                          );
+                        })
+                      )}
+                    </div>
                   </div>
-                </div>
+                </>
               )}
             </div>
 
@@ -7739,7 +7760,7 @@ export default function App() {
 
       {/* Subtle Feedback Toast */}
       {toastMessage && (
-        <div className="fixed bottom-36 md:bottom-24 right-4 sm:right-6 z-50 max-w-sm rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#15171E] shadow-lg px-4 py-3 flex items-center gap-2.5 text-xs font-medium text-neutral-900 dark:text-white">
+        <div className="fixed bottom-36 md:bottom-24 left-3 right-3 sm:left-auto sm:right-6 z-50 sm:max-w-sm rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#15171E] shadow-lg px-4 py-3 flex items-center gap-2.5 text-xs font-medium text-neutral-900 dark:text-white">
           <Check className="w-4 h-4 text-[#FF5A00] shrink-0" />
           <span>{toastMessage}</span>
         </div>
