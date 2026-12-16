@@ -55,7 +55,11 @@ export default defineConfig(({command}) => {
     2
   );
 
+  const rawBase = (process.env.VITE_BASE_PATH || '/').trim();
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+
   return {
+    base,
     define: {
       __APP_VERSION__: JSON.stringify(version),
       __APP_BUILD_ID__: JSON.stringify(buildId),
@@ -75,7 +79,7 @@ export default defineConfig(({command}) => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: base,
           name: 'Musicfy — Streaming Musik & Podcast',
           short_name: 'Musicfy',
           description:
@@ -85,25 +89,25 @@ export default defineConfig(({command}) => {
           display: 'standalone',
           display_override: ['standalone', 'minimal-ui'],
           orientation: 'any',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           lang: 'id',
           categories: ['music', 'entertainment'],
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${base}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${base}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${base}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -114,12 +118,12 @@ export default defineConfig(({command}) => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           cleanupOutdatedCaches: true,
-          navigateFallback: '/index.html',
+          navigateFallback: `${base}index.html`,
           navigateFallbackDenylist: [
-            /^\/api\//,
-            /^\/version\.json/,
-            /^\/sw\.js/,
-            /^\/manifest\.webmanifest/,
+            /\/api\//,
+            /\/version\.json/,
+            /\/sw\.js/,
+            /\/manifest\.webmanifest/,
           ],
           runtimeCaching: [
             {
@@ -181,6 +185,11 @@ export default defineConfig(({command}) => {
           const distDir = path.resolve(ROOT_DIR, 'dist');
           if (fs.existsSync(distDir)) {
             fs.writeFileSync(path.join(distDir, 'version.json'), versionPayload, 'utf-8');
+            fs.writeFileSync(path.join(distDir, '.nojekyll'), '', 'utf-8');
+            const builtIndex = path.join(distDir, 'index.html');
+            if (fs.existsSync(builtIndex)) {
+              fs.copyFileSync(builtIndex, path.join(distDir, '404.html'));
+            }
           }
         },
       },

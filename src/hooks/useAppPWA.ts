@@ -225,7 +225,8 @@ export function useAppVersionUpdater() {
 
   const fetchRemoteVersion = useCallback(async (): Promise<RemoteVersionInfo | null> => {
     try {
-      const res = await fetch(`/version.json?t=${Date.now()}`, {
+      const versionUrl = `${import.meta.env.BASE_URL}version.json?t=${Date.now()}`;
+      const res = await fetch(versionUrl, {
         cache: 'no-store',
         headers: { 'Cache-Control': 'no-cache' },
       });
