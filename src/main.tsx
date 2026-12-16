@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { ApkAuthBridge } from './components/ApkAuthBridge.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
@@ -25,10 +26,11 @@ if (configuredApiBase && typeof window !== 'undefined' && typeof window.fetch ==
   };
 }
 
+const isApkAuthMode =
+  typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('apk_auth') === '1';
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
+    <ErrorBoundary>{isApkAuthMode ? <ApkAuthBridge /> : <App />}</ErrorBoundary>
   </StrictMode>
 );

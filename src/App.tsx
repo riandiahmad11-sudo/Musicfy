@@ -28,6 +28,8 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  SkipBack,
+  SkipForward,
   Sparkles,
   Sun,
   TrendingUp,
@@ -120,8 +122,16 @@ import {
   OfflineIndicator,
   PWAInstallButton,
 } from './components/PWAInstallAndUpdate';
-import { cloakArtworkUrl, cloakAudioUrl, decodeMediaRef } from './utils/mediaCloak';
+import { cloakArtworkUrl, cloakAudioUrl, decodeMediaRef, hasBackendApiProxy, isNativeAndroidApk } from './utils/mediaCloak';
+import { fetchLyricsWithFallback } from './utils/lyricsClient';
 import { audioVocalRemover } from './utils/vocalRemover';
+
+const handleTrackImgError = (e: React.SyntheticEvent<HTMLImageElement>) => {
+  const img = e.currentTarget;
+  if (img.dataset.fallbackApplied === '1') return;
+  img.dataset.fallbackApplied = '1';
+  img.src = COVER_VIRAL;
+};
 
 type NavTab = 'home' | 'podcast' | 'ai_search' | 'collab' | 'ai_studio' | 'musician_upload' | 'offline' | 'setting';
 
@@ -1623,7 +1633,7 @@ export default function App() {
       keepAudio.src = bgKeepAliveBlobUrlRef.current;
     }
     keepAudio.loop = true;
-    keepAudio.volume = 1.0;
+    keepAudio.volume = isNativeAndroidApk() ? 0.02 : 1.0;
     if (keepAudio.paused) {
       void keepAudio.play().catch(() => {});
     }
@@ -2088,7 +2098,11 @@ export default function App() {
                 if (state === 1) {
                   clearStreamStartWatchdog();
                   cuedRetryCountRef.current = 0;
-                  stopBgKeepAlive();
+                  if (isNativeAndroidApk()) {
+                    startBgKeepAlive();
+                  } else {
+                    stopBgKeepAlive();
+                  }
                   clearBgRetryTimer();
                   pausedByBackgroundRef.current = false;
                   bgResumeAttemptsRef.current = 0;
@@ -2136,9 +2150,10 @@ export default function App() {
                   }
                 } else if (state === 2) {
                   clearStreamStartWatchdog();
+                  const maxAttempts = isNativeAndroidApk() ? 60 : 5;
                   if (document.visibilityState === 'hidden' && !userPausedRef.current && !videoClipOpenRef.current) {
                     pausedByBackgroundRef.current = true;
-                    if (bgResumeAttemptsRef.current < 5) {
+                    if (bgResumeAttemptsRef.current < maxAttempts) {
                       const attempt = bgResumeAttemptsRef.current;
                       bgResumeAttemptsRef.current += 1;
                       const delays = [120, 350, 750, 1400, 2200];
@@ -2159,7 +2174,7 @@ export default function App() {
                             // ignore
                           }
                         }
-                      }, delays[attempt] ?? 1000);
+                      }, delays[attempt] ?? 2000);
                       return;
                     }
                   }
@@ -2352,6 +2367,7 @@ export default function App() {
     clearBgRetryTimer,
     clearStreamStartWatchdog,
     showToast,
+    startBgKeepAlive,
     stopBgKeepAlive,
     triggerAudioFadeIn,
   ]);
@@ -2395,19 +2411,12 @@ export default function App() {
     }
 
     try {
-      const params = new URLSearchParams({
-        title: track.title,
-        artist: track.artist,
-        duration: String(Math.round(track.durationSec || 0)),
-      });
-      const res = await fetch(`/api/lyrics?${params.toString()}`);
-      if (!res.ok) return;
-      const data = (await res.json()) as { lines?: LyricLine[]; synced?: boolean };
-      if (Array.isArray(data.lines) && data.lines.length > 0) {
+      const data = await fetchLyricsWithFallback(track.title, track.artist, track.durationSec);
+      if (data && Array.isArray(data.lines) && data.lines.length > 0) {
         resolvedLyricsCacheRef.current[track.id] = data.lines;
         if (activeTrackRef.current?.id === track.id) {
           activeTrackRef.current = { ...activeTrackRef.current, lyrics: data.lines };
-          setCurrentTrack((prev) => (prev && prev.id === track.id ? { ...prev, lyrics: data.lines! } : prev));
+          setCurrentTrack((prev) => (prev && prev.id === track.id ? { ...prev, lyrics: data.lines } : prev));
         }
       }
     } catch {
@@ -2457,7 +2466,7 @@ export default function App() {
       const cachedLyrics = resolvedLyricsCacheRef.current[track.id];
       const nextTrack = cachedLyrics && cachedLyrics.length > 0 ? { ...track, lyrics: cachedLyrics } : track;
 
-      if (autoPlay && document.visibilityState === 'hidden') {
+      if (autoPlay && (document.visibilityState === 'hidden' || isNativeAndroidApk())) {
         startBgKeepAlive();
       }
 
@@ -2601,41 +2610,43 @@ export default function App() {
 
       setTrackLoading(true);
       try {
-        const skipParam =
-          failedSet && failedSet.size > 0 ? `&skip=${encodeURIComponent(Array.from(failedSet).join(','))}` : '';
-        const [res] = await Promise.all([
-          fetch(
-            `/api/dsp/resolve?q=${encodeURIComponent(`${nextTrack.title} ${nextTrack.artist}`)}&duration=${Math.round(nextTrack.durationSec || 0)}${skipParam}`
-          ),
-          ensureStreamPlayerReady(),
-        ]);
-        if (playRequestIdRef.current !== reqId) return;
+        if (hasBackendApiProxy()) {
+          const skipParam =
+            failedSet && failedSet.size > 0 ? `&skip=${encodeURIComponent(Array.from(failedSet).join(','))}` : '';
+          const [res] = await Promise.all([
+            fetch(
+              `/api/dsp/resolve?q=${encodeURIComponent(`${nextTrack.title} ${nextTrack.artist}`)}&duration=${Math.round(nextTrack.durationSec || 0)}${skipParam}`
+            ),
+            ensureStreamPlayerReady(),
+          ]);
+          if (playRequestIdRef.current !== reqId) return;
 
-        if (res.ok) {
-          const data = (await res.json()) as {
-            mediaRef?: string | null;
-            durationSec?: number | null;
-            candidates?: Array<{ ref: string; durationSec?: number }>;
-          };
-          const validCands = (data.candidates ?? []).filter((c) => !failedSet?.has(c.ref));
-          if (validCands.length > 0) {
-            ytCandidatesCacheRef.current[nextTrack.id] = validCands;
-          }
-          const resolvedRef =
-            validCands[0]?.ref ||
-            (data.mediaRef && !failedSet?.has(data.mediaRef) ? data.mediaRef : null);
-          const resolvedDur = validCands[0]?.durationSec ?? data.durationSec ?? undefined;
-
-          if (resolvedRef && decodeMediaRef(resolvedRef)) {
-            resolvedYtCacheRef.current[nextTrack.id] = {
-              ref: resolvedRef,
-              durationSec: resolvedDur,
+          if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+            const data = (await res.json()) as {
+              mediaRef?: string | null;
+              durationSec?: number | null;
+              candidates?: Array<{ ref: string; durationSec?: number }>;
             };
-            if (resolvedDur) {
-              setDuration(resolvedDur);
+            const validCands = (data.candidates ?? []).filter((c) => !failedSet?.has(c.ref));
+            if (validCands.length > 0) {
+              ytCandidatesCacheRef.current[nextTrack.id] = validCands;
             }
-            await startStreamPlayback(resolvedRef);
-            return;
+            const resolvedRef =
+              validCands[0]?.ref ||
+              (data.mediaRef && !failedSet?.has(data.mediaRef) ? data.mediaRef : null);
+            const resolvedDur = validCands[0]?.durationSec ?? data.durationSec ?? undefined;
+
+            if (resolvedRef && decodeMediaRef(resolvedRef)) {
+              resolvedYtCacheRef.current[nextTrack.id] = {
+                ref: resolvedRef,
+                durationSec: resolvedDur,
+              };
+              if (resolvedDur) {
+                setDuration(resolvedDur);
+              }
+              await startStreamPlayback(resolvedRef);
+              return;
+            }
           }
         }
       } catch {
@@ -2643,6 +2654,10 @@ export default function App() {
       }
 
       if (playRequestIdRef.current !== reqId) return;
+      if (nextTrack.streamUrl) {
+        await playHtmlAudioFallback(nextTrack, autoPlay, cloakAudioUrl(nextTrack.streamUrl), 0, reqId);
+        return;
+      }
       setTrackLoading(false);
       setIsPlaying(false);
       showToast(`Lagu "${nextTrack.title}" belum dapat dimuat versi penuhnya. Coba putar ulang.`);
@@ -3880,7 +3895,7 @@ export default function App() {
             !userPausedRef.current &&
             !videoClipOpenRef.current &&
             (ytState === 2 || ytState === 5) &&
-            bgResumeAttemptsRef.current < 5
+            bgResumeAttemptsRef.current < (isNativeAndroidApk() ? 120 : 5)
           ) {
             bgResumeAttemptsRef.current += 1;
             applyExactOutputVolume('stream');
@@ -4661,10 +4676,16 @@ export default function App() {
       const res = await signInWithGoogle();
       if (res) {
         showToast('Berhasil masuk dengan akun Google!');
+      } else if (isNativeAndroidApk()) {
+        showToast('Login Google dibatalkan atau belum diselesaikan di browser.');
       }
     } catch (err) {
       console.error('Sign-in error:', err);
-      showToast('Login Google dibatalkan atau popup diblokir browser.');
+      showToast(
+        isNativeAndroidApk()
+          ? 'Gagal menyelesaikan login Google. Pastikan koneksi stabil dan domain aktif di Firebase.'
+          : 'Login Google dibatalkan atau popup diblokir browser.'
+      );
     } finally {
       setIsLoggingIn(false);
     }
@@ -5232,10 +5253,10 @@ export default function App() {
       />
 
       {/* Top Navigation Bar (Clean 3-Zone Contract) */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D0E12]/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800">
-        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D0E12]/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 pt-[env(safe-area-inset-top,0px)]">
+        <div className="max-w-[1600px] mx-auto px-3 sm:px-6 min-h-14 sm:min-h-16 flex items-center justify-between gap-2 sm:gap-6">
           {/* Zone 1: Brand Wordmark */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(!mobileNavOpen)}
@@ -5247,7 +5268,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('home')}
-              className="flex items-center gap-2 font-display text-xl font-extrabold tracking-tight text-neutral-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-2 font-display text-lg sm:text-xl font-extrabold tracking-tight text-neutral-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span className="w-7 h-7 rounded-lg bg-[#FF5A00] text-white flex items-center justify-center">
                 <Disc3 className="w-4 h-4" />
@@ -5278,7 +5299,7 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Notifications, Theme Toggle & Google Account Action */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <div className="relative">
               <button
                 type="button"
@@ -5322,11 +5343,12 @@ export default function App() {
                           <div key={rel.id} className="py-3 flex items-start justify-between gap-3">
                             <div className="flex items-start gap-2.5 min-w-0">
                               <img
-                                src={rel.coverUrl}
+                                src={cloakArtworkUrl(rel.coverUrl) || COVER_VIRAL}
                                 alt={rel.releaseTitle}
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
+                                onError={handleTrackImgError}
                                 className="w-10 h-10 rounded-lg object-cover shrink-0"
                               />
                               <div className="min-w-0">
@@ -5419,7 +5441,7 @@ export default function App() {
                 type="button"
                 onClick={handleGoogleSignIn}
                 disabled={isLoggingIn}
-                className="px-4 py-2 rounded-lg bg-[#FF5A00] hover:bg-[#E04F00] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 sm:px-4 py-2 rounded-lg bg-[#FF5A00] hover:bg-[#E04F00] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isLoggingIn ? 'Menghubungkan...' : 'Masuk Google'}
               </button>
@@ -6411,7 +6433,7 @@ export default function App() {
                               mood: 'Favorit Akun',
                               source: l.source || 'musicfy_catalog',
                               sourceUrl: '#liked',
-                              coverUrl: l.coverUrl || COVER_VIRAL,
+                              coverUrl: cloakArtworkUrl(l.coverUrl) || COVER_VIRAL,
                               durationSec: l.durationSec || 210,
                               bpm: 96,
                               musicalKey: 'C Major',
@@ -6430,7 +6452,7 @@ export default function App() {
                               mood: `Diputar ${h.playCount}x`,
                               source: 'musicfy_catalog',
                               sourceUrl: '#history',
-                              coverUrl: h.coverUrl || COVER_VIRAL,
+                              coverUrl: cloakArtworkUrl(h.coverUrl) || COVER_VIRAL,
                               durationSec: h.durationSec || 210,
                               bpm: 96,
                               musicalKey: 'C Major',
@@ -6479,11 +6501,12 @@ export default function App() {
                               >
                                 <div className="flex items-center gap-2.5 min-w-0">
                                   <img
-                                    src={trk.coverUrl}
+                                    src={cloakArtworkUrl(trk.coverUrl) || COVER_VIRAL}
                                     alt={trk.title}
                                     loading="lazy"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
+                                    onError={handleTrackImgError}
                                     className="w-10 h-10 rounded-lg object-cover shrink-0"
                                   />
                                   <div className="min-w-0">
@@ -6696,13 +6719,13 @@ export default function App() {
                         <div
                           key={trk.id}
                           onClick={() => (isCurrent ? handleTogglePlay() : handlePlayTrack(trk, list, 'on_demand'))}
-                          className={`py-2 flex items-center justify-between gap-3 rounded-xl px-2 transition-colors cursor-pointer ${
+                          className={`min-h-[58px] py-2.5 flex items-center justify-between gap-2.5 sm:gap-3 rounded-xl px-2 sm:px-2.5 transition-colors cursor-pointer ${
                             isCurrent ? 'bg-[#FF5A00]/8' : 'hover:bg-neutral-50 dark:hover:bg-neutral-800/40'
                           }`}
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
                             <span
-                              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
                                 isCurrent && isPlaying
                                   ? 'bg-[#FF5A00] text-white'
                                   : isCurrent
@@ -6711,20 +6734,21 @@ export default function App() {
                               }`}
                             >
                               {isCurrent && isPlaying ? (
-                                <Pause className="w-3 h-3 fill-current" />
+                                <Pause className="w-3.5 h-3.5 fill-current" />
                               ) : (
-                                <Play className="w-3 h-3 fill-current ml-0.5" />
+                                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                               )}
                             </span>
                             <img
-                              src={trk.coverUrl}
+                              src={cloakArtworkUrl(trk.coverUrl) || COVER_VIRAL}
                               alt={trk.title}
                               loading="lazy"
                               decoding="async"
                               referrerPolicy="no-referrer"
-                              className="w-8 h-8 rounded-md object-cover shrink-0"
+                              onError={handleTrackImgError}
+                              className="w-10 h-10 rounded-lg object-cover shrink-0 border border-neutral-200/70 dark:border-neutral-800"
                             />
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <p
                                 className={`text-sm font-semibold truncate ${
                                   isCurrent ? 'text-[#FF5A00]' : 'text-neutral-900 dark:text-white'
@@ -6732,14 +6756,14 @@ export default function App() {
                               >
                                 {idx + 1}. {trk.title}
                               </p>
-                              <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-                                {trk.artist} · {trk.genre}
+                              <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
+                                {trk.artist} · {formatTimeSec(trk.durationSec)}
                               </p>
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-                            <span className="font-mono-tabular text-xs text-neutral-500 dark:text-neutral-400 mr-1">
+                          <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            <span className="hidden sm:inline font-mono-tabular text-xs text-neutral-500 dark:text-neutral-400 mr-1">
                               {formatTimeSec(trk.durationSec)}
                             </span>
                             <button
@@ -6747,7 +6771,7 @@ export default function App() {
                               onClick={() => handleOpenVideoClip(trk, list)}
                               title="Tampilkan Video Clip"
                               aria-label={`Tampilkan video clip ${trk.title}`}
-                              className="p-1.5 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00] hover:bg-[#FF5A00]/10 transition-colors cursor-pointer"
+                              className="hidden sm:inline-flex p-2 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00] hover:bg-[#FF5A00]/10 transition-colors cursor-pointer"
                             >
                               <Film className="w-4 h-4" />
                             </button>
@@ -6760,7 +6784,7 @@ export default function App() {
                                   onClick={() => void handleToggleLikeTrack(trk)}
                                   title={isLiked ? 'Hapus dari Lagu Disukai' : 'Sukai Lagu'}
                                   aria-label={isLiked ? 'Hapus dari lagu disukai' : 'Sukai lagu'}
-                                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                  className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                                     isLiked
                                       ? 'text-[#FF5A00] bg-[#FF5A00]/10'
                                       : 'text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00]'
@@ -6776,7 +6800,7 @@ export default function App() {
                               disabled={isSaving}
                               title={isSaved ? 'Tersimpan Offline' : 'Simpan Offline'}
                               aria-label="Simpan lagu offline"
-                              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                              className={`hidden sm:inline-flex p-2 rounded-lg transition-colors cursor-pointer ${
                                 isSaved
                                   ? 'text-[#FF5A00] bg-[#FF5A00]/10'
                                   : 'text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00]'
@@ -6789,7 +6813,7 @@ export default function App() {
                               onClick={() => setPlaylistModalTrack(trk)}
                               title="Tambah ke Daftar Putar"
                               aria-label="Tambah ke daftar putar"
-                              className="p-1.5 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00] transition-colors cursor-pointer"
+                              className="w-9 h-9 rounded-lg flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00] transition-colors cursor-pointer"
                             >
                               <Plus className="w-4 h-4" />
                             </button>
@@ -6944,11 +6968,12 @@ export default function App() {
                         >
                           <div className="flex items-center gap-3 min-w-0">
                             <img
-                              src={album.coverUrl}
+                              src={cloakArtworkUrl(album.coverUrl) || COVER_VIRAL}
                               alt={album.title}
                               loading="lazy"
                               decoding="async"
                               referrerPolicy="no-referrer"
+                              onError={handleTrackImgError}
                               className="w-12 h-12 rounded-lg object-cover shrink-0 border border-neutral-200 dark:border-neutral-700"
                             />
                             <div className="min-w-0">
@@ -7506,10 +7531,10 @@ export default function App() {
             )}
           </div>
 
-          {/* Right Docked Synced Lyrics Column */}
+          {/* Right Docked Synced Lyrics Column (Instant Mobile Drawer Sheet + Desktop Side Dock) */}
           {lyricsDockOpen && (
-            <aside className="xl:col-span-4">
-              <div className="xl:sticky xl:top-24 space-y-4">
+            <aside className="fixed inset-0 z-50 bg-white dark:bg-[#0D0E12] p-3.5 sm:p-5 flex flex-col gap-3 overflow-hidden xl:static xl:inset-auto xl:z-auto xl:bg-transparent xl:p-0 xl:block xl:col-span-4 xl:overflow-visible">
+              <div className="flex-1 min-h-0 flex flex-col xl:sticky xl:top-24 space-y-4">
                 <SyncedLyricsPanel
                   track={currentTrack}
                   currentTime={currentTime}
@@ -7527,8 +7552,58 @@ export default function App() {
                   onSeek={handleSeek}
                 />
 
-                {/* Quick All-Tracks Queue Preview */}
-                <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 bg-white dark:bg-[#15171E] space-y-3">
+                {/* Compact Mobile Transport Bar inside Lyrics Sheet (< xl) */}
+                {currentTrack && !lyricsExpanded && (
+                  <div className="xl:hidden rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/90 dark:bg-[#15171E] p-3 space-y-2 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-mono-tabular text-neutral-500 w-9 text-right shrink-0">
+                        {formatTimeSec(currentTime)}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(1, duration || currentTrack.durationSec || 180)}
+                        step={0.1}
+                        value={Math.min(currentTime, Math.max(1, duration || currentTrack.durationSec || 180))}
+                        onChange={(e) => handleSeek(Number(e.target.value))}
+                        aria-label="Geser posisi lagu"
+                        className="player-range w-full h-1.5 cursor-pointer bg-neutral-200 dark:bg-neutral-800"
+                      />
+                      <span className="text-[11px] font-mono-tabular text-neutral-500 w-9 shrink-0">
+                        {formatTimeSec(Math.max(1, duration || currentTrack.durationSec || 180))}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-center gap-4">
+                      <button
+                        type="button"
+                        onClick={handlePrev}
+                        aria-label="Lagu sebelumnya"
+                        className="w-10 h-10 rounded-xl flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-[#FF5A00] cursor-pointer"
+                      >
+                        <SkipBack className="w-5 h-5 fill-current" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleTogglePlay}
+                        aria-label={isPlaying ? 'Jeda' : 'Putar'}
+                        className="w-11 h-11 rounded-full bg-[#FF5A00] text-white flex items-center justify-center shadow-md shadow-[#FF5A00]/25 cursor-pointer"
+                      >
+                        {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleNext}
+                        aria-label="Lagu berikutnya"
+                        className="w-10 h-10 rounded-xl flex items-center justify-center text-neutral-700 dark:text-neutral-200 hover:text-[#FF5A00] cursor-pointer"
+                      >
+                        <SkipForward className="w-5 h-5 fill-current" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Quick All-Tracks Queue Preview (Desktop) */}
+                <div className="hidden xl:block border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 bg-white dark:bg-[#15171E] space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="font-display text-xs font-bold text-neutral-900 dark:text-white">
                       Antrean Pemutar ({queue.length} lagu)

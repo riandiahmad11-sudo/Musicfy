@@ -135,17 +135,65 @@ function isCloakableAudioHost(hostname: string): boolean {
   return hashShortId(hostname.toLowerCase()) === AUDIO_HOST_HASH;
 }
 
+export function hasBackendApiProxy(): boolean {
+  if (typeof window === 'undefined') return true;
+  const apiBase = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '').trim();
+  if (apiBase) return true;
+  if (window.MusicfyNativeBg) return false;
+  const proto = window.location.protocol;
+  if (proto === 'capacitor:' || proto === 'ionic:' || proto === 'file:') return false;
+  const host = window.location.hostname;
+  if (host.endsWith('.github.io')) return false;
+  if (host === 'localhost' && window.location.port === '') return false;
+  return true;
+}
+
+export function isNativeAndroidApk(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.MusicfyNativeBg) return true;
+  const proto = window.location.protocol;
+  if (proto === 'capacitor:' || proto === 'ionic:') return true;
+  return window.location.hostname === 'localhost' && window.location.port === '';
+}
+
+function getConfiguredApiBase(): string {
+  return (
+    ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '')
+      .trim()
+      .replace(/\/+$/, '')
+  );
+}
+
 export function cloakArtworkUrl(rawUrl?: string | null): string | undefined {
   if (!rawUrl || typeof rawUrl !== 'string') return undefined;
   const trimmed = rawUrl.trim();
   if (!trimmed) return undefined;
-  if (trimmed.startsWith('/api/media/art?') || trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) {
+
+  const directMode = isNativeAndroidApk() || !hasBackendApiProxy();
+  const apiBase = getConfiguredApiBase();
+
+  if (trimmed.startsWith('/api/media/art?')) {
+    if (directMode) {
+      const qs = trimmed.split('?')[1] || '';
+      const tok = new URLSearchParams(qs).get('t');
+      const decoded = tok ? decodeOpaqueToken(tok, 0x41, 700) : null;
+      return decoded || undefined;
+    }
+    return apiBase ? `${apiBase}${trimmed}` : trimmed;
+  }
+
+  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) {
     return trimmed;
   }
+
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' && isCloakableArtworkHost(parsed.hostname)) {
-      return `/api/media/art?t=${encodeOpaqueToken(parsed.toString(), 0x41)}`;
+      if (directMode) {
+        return parsed.toString();
+      }
+      const cloaked = `/api/media/art?t=${encodeOpaqueToken(parsed.toString(), 0x41)}`;
+      return apiBase ? `${apiBase}${cloaked}` : cloaked;
     }
   } catch {
     // ignore non-URL values
@@ -157,17 +205,32 @@ export function cloakAudioUrl(rawUrl?: string | null): string | undefined {
   if (!rawUrl || typeof rawUrl !== 'string') return undefined;
   const trimmed = rawUrl.trim();
   if (!trimmed) return undefined;
-  if (
-    trimmed.startsWith('/api/media/stream?') ||
-    trimmed.startsWith('/api/dsp/proxy?') ||
-    trimmed.startsWith('/api/podcast/stream?')
-  ) {
-    return trimmed;
+
+  const directMode = isNativeAndroidApk() || !hasBackendApiProxy();
+  const apiBase = getConfiguredApiBase();
+
+  if (trimmed.startsWith('/api/media/stream?') || trimmed.startsWith('/api/dsp/proxy?')) {
+    if (directMode) {
+      const qs = trimmed.split('?')[1] || '';
+      const tok = new URLSearchParams(qs).get('t');
+      const decoded = tok ? decodeOpaqueToken(tok, 0x53, 700) : null;
+      return decoded || trimmed;
+    }
+    return apiBase ? `${apiBase}${trimmed}` : trimmed;
   }
+
+  if (trimmed.startsWith('/api/podcast/stream?')) {
+    return apiBase ? `${apiBase}${trimmed}` : trimmed;
+  }
+
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' && isCloakableAudioHost(parsed.hostname)) {
-      return `/api/media/stream?t=${encodeOpaqueToken(parsed.toString(), 0x53)}`;
+      if (directMode) {
+        return parsed.toString();
+      }
+      const cloaked = `/api/media/stream?t=${encodeOpaqueToken(parsed.toString(), 0x53)}`;
+      return apiBase ? `${apiBase}${cloaked}` : cloaked;
     }
   } catch {
     // ignore non-URL values

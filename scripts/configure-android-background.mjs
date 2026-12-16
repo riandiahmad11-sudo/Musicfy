@@ -71,6 +71,19 @@ if (!manifest.includes('android:launchMode=')) {
   );
 }
 
+if (!manifest.includes('android:scheme="com.musicfy.app"')) {
+  manifest = manifest.replace(
+    '</activity>',
+    `            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.musicfy.app" android:host="auth" />
+            </intent-filter>
+        </activity>`
+  );
+}
+
 if (!manifest.includes('MusicPlaybackService')) {
   manifest = manifest.replace(
     '</application>',
@@ -85,7 +98,7 @@ if (!manifest.includes('MusicPlaybackService')) {
 
 fs.writeFileSync(manifestPath, manifest, 'utf-8');
 
-// 3. Write MusicPlaybackService.java (Foreground Service + WakeLock + MediaSession + Lockscreen Controls)
+// 3. Write MusicPlaybackService.java (Foreground Service + WakeLock + WifiLock + MediaSession + Lockscreen Controls)
 const serviceJava = `package com.musicfy.app;
 
 import android.app.Notification;
@@ -104,6 +117,7 @@ import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -132,6 +146,7 @@ public class MusicPlaybackService extends Service {
 
     private MediaSession mediaSession;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
     private NotificationManager notificationManager;
@@ -207,6 +222,15 @@ public class MusicPlaybackService extends Service {
         if (pm != null) {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Musicfy::PlaybackWakeLock");
             wakeLock.setReferenceCounted(false);
+        }
+
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wm != null) {
+            int wifiMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+            wifiLock = wm.createWifiLock(wifiMode, "Musicfy::PlaybackWifiLock");
+            wifiLock.setReferenceCounted(false);
         }
 
         mediaSession = new MediaSession(this, "MusicfyMediaSession");
@@ -380,6 +404,9 @@ public class MusicPlaybackService extends Service {
         if (wakeLock != null && !wakeLock.isHeld()) {
             wakeLock.acquire(4 * 60 * 60 * 1000L);
         }
+        if (wifiLock != null && !wifiLock.isHeld()) {
+            wifiLock.acquire();
+        }
         if (audioManager != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (audioFocusRequest == null) {
@@ -401,6 +428,9 @@ public class MusicPlaybackService extends Service {
     private void releaseWakeLock() {
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
+        }
+        if (wifiLock != null && wifiLock.isHeld()) {
+            wifiLock.release();
         }
     }
 
@@ -436,26 +466,42 @@ public class MusicPlaybackService extends Service {
 
 fs.writeFileSync(path.join(PKG_PATH, 'MusicPlaybackService.java'), serviceJava, 'utf-8');
 
-// 4. Write MainActivity.java with WebView background playback + JS bridge
+// 4. Write MainActivity.java with system-bar insets, OAuth deep-link handler, and persistent WebView background playback
 const mainActivityJava = `package com.musicfy.app;
 
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.net.URLDecoder;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 1001;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean bridgeConfigured = false;
+    private String pendingAuthToken = null;
+    private String pendingAuthError = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        configureSystemBarsAndInsets();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -464,6 +510,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         configureWebViewBridge();
+        handleAuthIntent(getIntent());
 
         MusicPlaybackService.setActionListener(action -> runOnUiThread(() -> {
             if (getBridge() == null || getBridge().getWebView() == null) return;
@@ -473,10 +520,106 @@ public class MainActivity extends BridgeActivity {
         }));
     }
 
+    private void configureSystemBarsAndInsets() {
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
+        getWindow().setStatusBarColor(Color.parseColor("#0D0E12"));
+        getWindow().setNavigationBarColor(Color.parseColor("#0D0E12"));
+
+        WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(
+            getWindow(),
+            getWindow().getDecorView()
+        );
+        controller.setAppearanceLightStatusBars(false);
+        controller.setAppearanceLightNavigationBars(false);
+
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            contentView.setBackgroundColor(Color.parseColor("#0D0E12"));
+            ViewCompat.setOnApplyWindowInsetsListener(contentView, (view, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(contentView);
+        }
+    }
+
     @Override
     public void onStart() {
         super.onStart();
         configureWebViewBridge();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAuthIntent(intent);
+    }
+
+    private void handleAuthIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        if (!"com.musicfy.app".equals(data.getScheme()) || !"auth".equals(data.getHost())) {
+            return;
+        }
+
+        String idToken = extractParam(data, "id_token");
+        String authError = extractParam(data, "error");
+
+        if (idToken != null && !idToken.isEmpty()) {
+            pendingAuthToken = idToken;
+            pendingAuthError = null;
+            dispatchAuthResultToWeb(idToken, "");
+        } else if (authError != null && !authError.isEmpty()) {
+            pendingAuthError = authError;
+            dispatchAuthResultToWeb("", authError);
+        }
+    }
+
+    private String extractParam(Uri data, String key) {
+        String queryVal = data.getQueryParameter(key);
+        if (queryVal != null && !queryVal.isEmpty()) {
+            return queryVal;
+        }
+        String fragment = data.getFragment();
+        if (fragment == null || fragment.isEmpty()) {
+            return null;
+        }
+        String[] pairs = fragment.split("&");
+        for (String pair : pairs) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String k = pair.substring(0, eq);
+                if (key.equals(k)) {
+                    try {
+                        return URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+                    } catch (Exception e) {
+                        return pair.substring(eq + 1);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private void dispatchAuthResultToWeb(String idToken, String errorMsg) {
+        String escapedToken = escapeJs(idToken);
+        String escapedError = escapeJs(errorMsg);
+        runOnUiThread(() -> {
+            if (getBridge() == null || getBridge().getWebView() == null) return;
+            String js = "window.dispatchEvent(new CustomEvent('musicfy-native-google-token', { detail: { idToken: '"
+                + escapedToken + "', error: '" + escapedError + "' } }));";
+            getBridge().getWebView().evaluateJavascript(js, null);
+        });
+    }
+
+    private String escapeJs(String raw) {
+        if (raw == null) return "";
+        return raw.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\n", "").replace("\\r", "");
     }
 
     private void configureWebViewBridge() {
@@ -494,19 +637,34 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        keepWebViewActiveIfPlaying();
+        scheduleKeepWebViewActive();
     }
 
     @Override
     public void onStop() {
         super.onStop();
-        keepWebViewActiveIfPlaying();
+        scheduleKeepWebViewActive();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) {
+            scheduleKeepWebViewActive();
+        }
     }
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
         MusicPlaybackService.setActionListener(null);
         super.onDestroy();
+    }
+
+    private void scheduleKeepWebViewActive() {
+        keepWebViewActiveIfPlaying();
+        mainHandler.postDelayed(this::keepWebViewActiveIfPlaying, 80);
+        mainHandler.postDelayed(this::keepWebViewActiveIfPlaying, 300);
     }
 
     private void keepWebViewActiveIfPlaying() {
@@ -515,6 +673,7 @@ public class MainActivity extends BridgeActivity {
             if (webView != null) {
                 webView.onResume();
                 webView.resumeTimers();
+                webView.dispatchWindowVisibilityChanged(View.VISIBLE);
             }
         }
     }
@@ -534,6 +693,7 @@ public class MainActivity extends BridgeActivity {
                 } else {
                     startService(intent);
                 }
+                mainHandler.post(MainActivity.this::keepWebViewActiveIfPlaying);
             } else if (MusicPlaybackService.isServiceRunning()) {
                 startService(intent);
             }
@@ -545,9 +705,36 @@ public class MainActivity extends BridgeActivity {
                 stopService(new Intent(MainActivity.this, MusicPlaybackService.class));
             }
         }
+
+        @JavascriptInterface
+        public void openExternalUrl(String url) {
+            if (url == null || url.isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(browserIntent);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String consumePendingAuthToken() {
+            String tok = pendingAuthToken;
+            pendingAuthToken = null;
+            return tok != null ? tok : "";
+        }
+
+        @JavascriptInterface
+        public String consumePendingAuthError() {
+            String err = pendingAuthError;
+            pendingAuthError = null;
+            return err != null ? err : "";
+        }
     }
 }
 `;
 
 fs.writeFileSync(path.join(PKG_PATH, 'MainActivity.java'), mainActivityJava, 'utf-8');
-console.log('Android background audio service, manifest, and launcher icons configured cleanly.');
+console.log('Android background audio service, deep-link OAuth, system insets, and launcher icons configured cleanly.');

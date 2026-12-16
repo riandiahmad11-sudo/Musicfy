@@ -5,6 +5,7 @@ import {
   getRedirectResult,
   GoogleAuthProvider,
   setPersistence,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -104,6 +105,119 @@ export async function completeRedirectSignIn() {
   }
 }
 
+export async function completeNativeGoogleToken(idToken: string) {
+  const cleanToken = (idToken || '').trim();
+  if (!cleanToken) return null;
+  const credential = GoogleAuthProvider.credential(cleanToken);
+  return signInWithCredential(auth, credential);
+}
+
+function getApkAuthBridgeUrl(): string {
+  const raw = (import.meta.env.VITE_PUBLIC_WEB_URL || '').trim();
+  const base = raw || 'https://riandiahmad11-sudo.github.io/Musicfy/';
+  const normalized = base.endsWith('/') ? base : `${base}/`;
+  return `${normalized}?apk_auth=1`;
+}
+
+async function signInViaNativeAndroidBrowser(): Promise<unknown> {
+  const nativeBridge = typeof window !== 'undefined' ? window.MusicfyNativeBg : undefined;
+  if (!nativeBridge?.openExternalUrl) return null;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let focusGraceTimer: number | null = null;
+    let pollTimer: number | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('musicfy-native-google-token', onTokenEvent);
+      document.removeEventListener('visibilitychange', onReturnFocus);
+      window.removeEventListener('focus', onReturnFocus);
+      if (focusGraceTimer !== null) window.clearTimeout(focusGraceTimer);
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      window.clearTimeout(overallTimer);
+    };
+
+    const finishResolve = (val: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const tryConsumeStoredToken = async () => {
+      if (settled) return;
+      const pendingToken = nativeBridge.consumePendingAuthToken?.() || '';
+      if (pendingToken) {
+        try {
+          const cred = await completeNativeGoogleToken(pendingToken);
+          finishResolve(cred);
+        } catch (err) {
+          finishReject(err);
+        }
+        return;
+      }
+      const pendingError = nativeBridge.consumePendingAuthError?.() || '';
+      if (pendingError) {
+        if (pendingError === 'cancelled') {
+          finishResolve(null);
+        } else {
+          finishReject(new Error(pendingError));
+        }
+      }
+    };
+
+    const onTokenEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ idToken?: string; error?: string }>).detail;
+      if (detail?.idToken) {
+        void nativeBridge.consumePendingAuthToken?.();
+        void completeNativeGoogleToken(detail.idToken)
+          .then((cred) => finishResolve(cred))
+          .catch((err) => finishReject(err));
+      } else if (detail?.error) {
+        void nativeBridge.consumePendingAuthError?.();
+        if (detail.error === 'cancelled') {
+          finishResolve(null);
+        } else {
+          finishReject(new Error(detail.error));
+        }
+      }
+    };
+
+    const onReturnFocus = () => {
+      if (document.visibilityState !== 'visible') return;
+      void tryConsumeStoredToken();
+      if (focusGraceTimer !== null) window.clearTimeout(focusGraceTimer);
+      focusGraceTimer = window.setTimeout(() => {
+        void tryConsumeStoredToken().then(() => {
+          if (!settled) {
+            finishResolve(null);
+          }
+        });
+      }, 2200);
+    };
+
+    const overallTimer = window.setTimeout(() => {
+      finishResolve(null);
+    }, 180000);
+
+    window.addEventListener('musicfy-native-google-token', onTokenEvent);
+    document.addEventListener('visibilitychange', onReturnFocus);
+    window.addEventListener('focus', onReturnFocus);
+    pollTimer = window.setInterval(() => {
+      void tryConsumeStoredToken();
+    }, 700);
+
+    nativeBridge.openExternalUrl!(getApkAuthBridgeUrl());
+  });
+}
+
 let activeSignInPromise: Promise<unknown> | null = null;
 
 export async function signInWithGoogle() {
@@ -113,6 +227,9 @@ export async function signInWithGoogle() {
 
   activeSignInPromise = (async () => {
     try {
+      if (typeof window !== 'undefined' && window.MusicfyNativeBg?.openExternalUrl) {
+        return await signInViaNativeAndroidBrowser();
+      }
       return await signInWithPopup(auth, googleProvider);
     } catch (error: unknown) {
       const err = error as { code?: string; message?: string };
@@ -125,8 +242,9 @@ export async function signInWithGoogle() {
         return null;
       }
       if (
-        err?.code === 'auth/popup-blocked' ||
-        err?.code === 'auth/operation-not-supported-in-this-environment'
+        !window.MusicfyNativeBg &&
+        (err?.code === 'auth/popup-blocked' ||
+          err?.code === 'auth/operation-not-supported-in-this-environment')
       ) {
         return await signInWithRedirect(auth, googleProvider);
       }
@@ -141,6 +259,22 @@ export async function signInWithGoogle() {
 
 export async function signOutUser() {
   return signOut(auth);
+}
+
+// Consume any deep-linked native Google token delivered while Activity was recreating
+if (typeof window !== 'undefined') {
+  const initialToken = window.MusicfyNativeBg?.consumePendingAuthToken?.();
+  if (initialToken) {
+    void completeNativeGoogleToken(initialToken).catch(() => {});
+  }
+  window.addEventListener('musicfy-native-google-token', (event: Event) => {
+    if (activeSignInPromise) return;
+    const detail = (event as CustomEvent<{ idToken?: string }>).detail;
+    if (detail?.idToken) {
+      void window.MusicfyNativeBg?.consumePendingAuthToken?.();
+      void completeNativeGoogleToken(detail.idToken).catch(() => {});
+    }
+  });
 }
 
 void completeRedirectSignIn();

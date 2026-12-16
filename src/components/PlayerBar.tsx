@@ -20,6 +20,14 @@ import {
 } from 'lucide-react';
 import { AudioQuality, PlaybackDeliveryMode, RepeatMode, Track } from '../types';
 import { formatTimeSec } from '../utils/offlineStorage';
+import { COVER_VIRAL } from '../data/catalog';
+
+const handleCoverImgError = (e: React.SyntheticEvent<HTMLImageElement>) => {
+  const img = e.currentTarget;
+  if (img.dataset.fallbackApplied === '1') return;
+  img.dataset.fallbackApplied = '1';
+  img.src = COVER_VIRAL;
+};
 
 interface PlayerBarProps {
   track: Track | null;
@@ -171,7 +179,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
       </div>
 
       {/* MOBILE LAYOUT (< md): Clean 3-row spacious layout with full-width scrubber */}
-      <div className="md:hidden px-3.5 pt-2 pb-2.5 space-y-1.5">
+      <div className="md:hidden px-3.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] space-y-1.5">
         {/* Row 1: Track Info + Like + Primary Transport Controls */}
         <div className="flex items-center justify-between gap-2">
           <div className="relative flex-1 min-w-0 overflow-hidden rounded-xl">
@@ -182,10 +190,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
                 className="pointer-events-none select-none absolute inset-0 p-1 flex items-center gap-2.5 z-0"
               >
                 <img
-                  src={outgoingTrack.coverUrl}
+                  src={outgoingTrack.coverUrl || COVER_VIRAL}
                   alt=""
                   decoding="async"
                   referrerPolicy="no-referrer"
+                  onError={handleCoverImgError}
                   className="w-10 h-10 rounded-xl object-cover border border-neutral-200/80 dark:border-neutral-700/80 shadow-2xs shrink-0 animate-player-cover-out"
                 />
                 <div className="min-w-0 flex-1 animate-player-crossfade-out">
@@ -221,10 +230,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
                 >
                   <img
                     key={`m-cov-${displayedTrack.id}-${transitionSeq}`}
-                    src={displayedTrack.coverUrl}
+                    src={displayedTrack.coverUrl || COVER_VIRAL}
                     alt={displayedTrack.title}
                     decoding="async"
                     referrerPolicy="no-referrer"
+                    onError={handleCoverImgError}
                     className={`w-full h-full object-cover ${
                       isCrossfading ? 'animate-player-cover-in' : ''
                     }`}
@@ -420,7 +430,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Lirik</span>
+            <span>Lirik</span>
           </button>
 
           {track && (
@@ -466,10 +476,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
                     className="pointer-events-none select-none absolute inset-0 p-1 flex items-center gap-3 z-0"
                   >
                     <img
-                      src={outgoingTrack.coverUrl}
+                      src={outgoingTrack.coverUrl || COVER_VIRAL}
                       alt=""
                       decoding="async"
                       referrerPolicy="no-referrer"
+                      onError={handleCoverImgError}
                       className="w-12 h-12 rounded-xl object-cover border border-neutral-200/80 dark:border-neutral-700/80 shadow-2xs shrink-0 animate-player-cover-out"
                     />
                     <div className="min-w-0 flex-1 animate-player-crossfade-out">
@@ -504,10 +515,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
                   >
                     <img
                       key={`d-cov-${displayedTrack.id}-${transitionSeq}`}
-                      src={displayedTrack.coverUrl}
+                      src={displayedTrack.coverUrl || COVER_VIRAL}
                       alt={displayedTrack.title}
                       decoding="async"
                       referrerPolicy="no-referrer"
+                      onError={handleCoverImgError}
                       className={`w-full h-full object-cover ${
                         isCrossfading ? 'animate-player-cover-in' : ''
                       }`}

@@ -9,6 +9,9 @@ declare const __APP_RELEASE_NOTES__: string;
 interface MusicfyNativeBgBridge {
   syncState?: (playing: boolean, title: string, artist: string, album: string) => void;
   stopPlayback?: () => void;
+  openExternalUrl?: (url: string) => void;
+  consumePendingAuthToken?: () => string;
+  consumePendingAuthError?: () => string;
 }
 
 interface Window {

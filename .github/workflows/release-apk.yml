@@ -74,6 +74,7 @@ jobs:
         env:
           VITE_BASE_PATH: /
           VITE_API_BASE_URL: ${{ vars.API_BASE_URL || '' }}
+          VITE_PUBLIC_WEB_URL: ${{ vars.PUBLIC_WEB_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
         run: npm run build
 
       - name: Prepare Capacitor Android Project

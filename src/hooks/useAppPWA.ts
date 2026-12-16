@@ -86,7 +86,11 @@ export function usePWAInstall() {
     const checkStandalone = () => {
       const standaloneMatch = window.matchMedia?.('(display-mode: standalone)')?.matches;
       const iosStandalone = (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-      setIsInstalled(Boolean(standaloneMatch || iosStandalone));
+      const isNativeApk =
+        Boolean(window.MusicfyNativeBg) ||
+        window.location.protocol === 'capacitor:' ||
+        (window.location.hostname === 'localhost' && window.location.port === '');
+      setIsInstalled(Boolean(standaloneMatch || iosStandalone || isNativeApk));
     };
 
     checkStandalone();

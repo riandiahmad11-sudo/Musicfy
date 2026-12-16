@@ -130,8 +130,8 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
     <div
       className={
         expanded
-          ? 'fixed inset-0 w-screen h-screen z-[100] bg-white dark:bg-[#0D0E12] flex flex-col overflow-hidden px-6 py-6 md:px-12 md:py-10'
-          : 'border border-neutral-200 dark:border-neutral-800 rounded-2xl bg-neutral-50/60 dark:bg-[#15171E] flex flex-col overflow-hidden'
+          ? 'fixed inset-0 w-screen h-screen z-[100] bg-white dark:bg-[#0D0E12] flex flex-col overflow-hidden px-4 py-5 sm:px-6 md:px-12 md:py-10 pb-safe'
+          : 'border border-neutral-200 dark:border-neutral-800 rounded-2xl bg-neutral-50/60 dark:bg-[#15171E] flex flex-col overflow-hidden flex-1 min-h-0'
       }
     >
       {/* Minimal Header: Title, Karaoke Toggle, Subtle Sync Nudge & Expand */}
@@ -147,7 +147,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
 
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Sync fine-tune nudge */}
-          <div className="hidden sm:inline-flex items-center rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] text-[10px] font-mono-tabular">
+          <div className="inline-flex items-center rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] text-[10px] font-mono-tabular">
             <button
               type="button"
               onClick={() => onAdjustLyricOffset(-0.5)}
@@ -190,7 +190,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
             ) : (
               <Mic2 className="w-3.5 h-3.5" />
             )}
-            <span>{karaokeMode ? 'Vokal Dihapus' : 'Karaoke'}</span>
+            <span className="hidden sm:inline">{karaokeMode ? 'Vokal Dihapus' : 'Karaoke'}</span>
           </button>
 
           <button
@@ -198,7 +198,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
             onClick={onToggleExpand}
             title={expanded ? 'Perkecil tampilan lirik' : 'Perbesar tampilan lirik'}
             aria-label={expanded ? 'Perkecil tampilan lirik' : 'Perbesar tampilan lirik'}
-            className="p-2 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00] hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+            className="hidden xl:inline-flex p-2 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00] hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
           >
             {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
@@ -220,7 +220,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
       <div
         ref={containerRef}
         className={`flex-1 overflow-y-auto px-5 py-6 ${
-          expanded ? 'max-w-3xl mx-auto w-full py-10 space-y-5' : 'max-h-[420px] space-y-3'
+          expanded ? 'max-w-3xl mx-auto w-full py-10 space-y-5' : 'max-h-[65vh] xl:max-h-[420px] space-y-3'
         }`}
       >
         {lyrics.length === 0 ? (

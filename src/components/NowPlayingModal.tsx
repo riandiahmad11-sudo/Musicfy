@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { AudioQuality, PlaybackDeliveryMode, RepeatMode, Track } from '../types';
 import { formatTimeSec } from '../utils/offlineStorage';
+import { COVER_VIRAL } from '../data/catalog';
 
 interface NowPlayingModalProps {
   open: boolean;
@@ -188,9 +189,15 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(({
         {/* Cover Art + Core Music Profile Info */}
         <div className="flex flex-col sm:flex-row items-center sm:items-center gap-6 sm:gap-8 text-center sm:text-left">
           <img
-            src={track.coverUrl}
+            src={track.coverUrl || COVER_VIRAL}
             alt={track.title}
             referrerPolicy="no-referrer"
+            onError={(e) => {
+              const img = e.currentTarget;
+              if (img.dataset.fallbackApplied === '1') return;
+              img.dataset.fallbackApplied = '1';
+              img.src = COVER_VIRAL;
+            }}
             className="w-44 h-44 sm:w-52 sm:h-52 lg:w-60 lg:h-60 rounded-2xl sm:rounded-3xl object-cover border border-neutral-200 dark:border-neutral-800 shadow-xl shrink-0"
           />
 
