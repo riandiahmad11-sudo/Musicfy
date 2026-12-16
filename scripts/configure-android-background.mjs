@@ -451,6 +451,7 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 1001;
+    private boolean bridgeConfigured = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -462,13 +463,7 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
-        if (getBridge() != null && getBridge().getWebView() != null) {
-            WebView webView = getBridge().getWebView();
-            WebSettings settings = webView.getSettings();
-            settings.setMediaPlaybackRequiresUserGesture(false);
-            settings.setDomStorageEnabled(true);
-            webView.addJavascriptInterface(new NativeBgBridge(), "MusicfyNativeBg");
-        }
+        configureWebViewBridge();
 
         MusicPlaybackService.setActionListener(action -> runOnUiThread(() -> {
             if (getBridge() == null || getBridge().getWebView() == null) return;
@@ -476,6 +471,24 @@ public class MainActivity extends BridgeActivity {
             String js = "window.dispatchEvent(new CustomEvent('musicfy-native-media-action', { detail: '" + safeAction + "' }));";
             getBridge().getWebView().evaluateJavascript(js, null);
         }));
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        configureWebViewBridge();
+    }
+
+    private void configureWebViewBridge() {
+        if (bridgeConfigured || getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        bridgeConfigured = true;
+        WebView webView = getBridge().getWebView();
+        WebSettings settings = webView.getSettings();
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setDomStorageEnabled(true);
+        webView.addJavascriptInterface(new NativeBgBridge(), "MusicfyNativeBg");
     }
 
     @Override
