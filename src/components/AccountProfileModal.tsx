@@ -55,6 +55,9 @@ interface AccountProfileModalProps {
   aiTracksCount: number;
   offlineCount: number;
   saving?: boolean;
+  appVersion?: string;
+  checkingUpdate?: boolean;
+  onCheckForUpdates?: () => void;
   onClose: () => void;
   onSavePersonalization: (payload: {
     favoriteGenres: string[];
@@ -79,6 +82,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = React.mem
   aiTracksCount,
   offlineCount,
   saving = false,
+  appVersion,
+  checkingUpdate = false,
+  onCheckForUpdates,
   onClose,
   onSavePersonalization,
   onSwitchAccount,
@@ -297,6 +303,25 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = React.mem
                 ))}
               </div>
             </div>
+
+            {appVersion && (
+              <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-neutral-500 dark:text-neutral-400 font-mono-tabular">
+                  Versi Aplikasi: v{appVersion}
+                </span>
+                {onCheckForUpdates && (
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={onCheckForUpdates}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:border-[#FF5A00] hover:text-[#FF5A00] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    <span>{checkingUpdate ? 'Memeriksa...' : 'Cek Pembaruan'}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

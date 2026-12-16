@@ -113,6 +113,13 @@ import { ScheduledRecommendation, SettingDashboardView } from './components/Sett
 import { MusicianUploadView, MusicianUploadSubmitPayload, musicianTrackToPlayableTrack } from './components/MusicianUploadView';
 import { PodcastView } from './components/PodcastView';
 import { loadYouTubeIframeApi, YTPlayerInstance } from './utils/youtubePlayer';
+import { useAppVersionUpdater } from './hooks/useAppPWA';
+import {
+  AppUpdatePrompt,
+  JustUpdatedNotice,
+  OfflineIndicator,
+  PWAInstallButton,
+} from './components/PWAInstallAndUpdate';
 import { cloakArtworkUrl, cloakAudioUrl, decodeMediaRef } from './utils/mediaCloak';
 import { audioVocalRemover } from './utils/vocalRemover';
 
@@ -198,6 +205,17 @@ export default function App() {
   const [videoClipLoading, setVideoClipLoading] = useState(false);
   const [videoClipError, setVideoClipError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const {
+    currentVersion: appVersion,
+    visibleUpdate: visibleAppUpdate,
+    applyingUpdate: applyingAppUpdate,
+    checkingUpdate: checkingAppUpdate,
+    justUpdatedInfo,
+    dismissJustUpdated,
+    dismissUpdatePrompt,
+    applyUpdate,
+    checkForUpdates,
+  } = useAppVersionUpdater();
 
   // Auth & Firestore User State (strictly isolated per Google Account UID)
   const [user, setUser] = useState<User | null>(null);
@@ -5265,6 +5283,8 @@ export default function App() {
               )}
             </div>
 
+            <PWAInstallButton variant="header" />
+
             <button
               type="button"
               onClick={() => {
@@ -5350,6 +5370,29 @@ export default function App() {
                 <span>{item.label}</span>
               </button>
             ))}
+            <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-2">
+              <PWAInstallButton variant="drawer" onAfterClick={() => setMobileNavOpen(false)} />
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                <span className="font-mono-tabular">Versi v{appVersion}</span>
+                <button
+                  type="button"
+                  disabled={checkingAppUpdate}
+                  onClick={() => {
+                    void checkForUpdates(true).then((status) => {
+                      if (status === 'up_to_date') {
+                        showToast(`Aplikasi sudah versi terbaru (v${appVersion}).`);
+                      } else if (status === 'error') {
+                        showToast('Gagal memeriksa pembaruan. Coba lagi.');
+                      }
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 font-semibold text-[#FF5A00] hover:underline disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
+                  <span>{checkingAppUpdate ? 'Memeriksa...' : 'Cek Pembaruan'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </header>
@@ -7549,6 +7592,16 @@ export default function App() {
         </div>
       )}
 
+      {/* PWA App Update Version Prompt, Post-Update Notice & Offline Indicator */}
+      <OfflineIndicator />
+      <JustUpdatedNotice info={justUpdatedInfo} onDismiss={dismissJustUpdated} />
+      <AppUpdatePrompt
+        update={visibleAppUpdate}
+        applying={applyingAppUpdate}
+        onApply={() => void applyUpdate()}
+        onDismiss={dismissUpdatePrompt}
+      />
+
       {/* Persistent Bottom Player Bar */}
       <PlayerBar
         track={currentTrack}
@@ -7722,6 +7775,17 @@ export default function App() {
         aiTracksCount={savedAiTracks.length}
         offlineCount={offlineTracks.length}
         saving={savingAccountPrefs}
+        appVersion={appVersion}
+        checkingUpdate={checkingAppUpdate}
+        onCheckForUpdates={() => {
+          void checkForUpdates(true).then((status) => {
+            if (status === 'up_to_date') {
+              showToast(`Aplikasi sudah versi terbaru (v${appVersion}).`);
+            } else if (status === 'error') {
+              showToast('Gagal memeriksa pembaruan. Coba lagi.');
+            }
+          });
+        }}
         onClose={() => setAccountModalOpen(false)}
         onSavePersonalization={handleSaveAccountPersonalization}
         onSwitchAccount={() => {

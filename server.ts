@@ -3425,6 +3425,30 @@ Aturan output:
     }
   });
 
+  app.get('/api/app-version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const distVersionFile = path.resolve(__dirname, 'dist', 'version.json');
+    if (fs.existsSync(distVersionFile)) {
+      try {
+        const raw = fs.readFileSync(distVersionFile, 'utf-8');
+        return res.type('application/json').send(raw);
+      } catch {
+        // fall through
+      }
+    }
+    try {
+      const pkgRaw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8');
+      const pkg = JSON.parse(pkgRaw) as { version?: string; releaseNotes?: string };
+      return res.json({
+        version: pkg.version || '1.0.0',
+        buildId: pkg.version || '1.0.0',
+        notes: pkg.releaseNotes || 'Pembaruan terbaru Musicfy.',
+      });
+    } catch {
+      return res.json({ version: '1.0.0', buildId: '1.0.0' });
+    }
+  });
+
   const distPath = path.resolve(__dirname, 'dist');
   const indexPath = path.join(distPath, 'index.html');
   if (process.env.NODE_ENV !== 'production' || !fs.existsSync(indexPath)) {
@@ -3446,14 +3470,20 @@ Aturan output:
       express.static(distPath, {
         maxAge: '1h',
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('.html')) {
-            res.setHeader('Cache-Control', 'no-cache');
+          if (
+            filePath.endsWith('.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('version.json') ||
+            filePath.endsWith('manifest.webmanifest')
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
           }
         },
       })
     );
     app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(indexPath);
     });
   }
