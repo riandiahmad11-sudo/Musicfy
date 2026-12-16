@@ -34,6 +34,47 @@ export const CURRENT_APP_RELEASE_NOTES =
 
 const LAST_SEEN_VERSION_KEY = 'musicfy_last_seen_app_version';
 const LAST_SEEN_BUILD_KEY = 'musicfy_last_seen_app_build';
+const UPDATE_DISMISS_UNTIL_KEY = 'musicfy_update_dismiss_until';
+const APPLIED_UPDATE_BUILD_KEY = 'musicfy_applied_update_build';
+const PENDING_JUST_UPDATED_KEY = 'musicfy_pending_just_updated';
+
+/**
+ * Menghitung timestamp jam 06:00 lokal berikutnya.
+ * Jika pengguna menutup/menunda sebelum jam 06:00 hari ini, reset pada 06:00 hari ini;
+ * jika sudah melewati atau tepat jam 06:00 hari ini, reset pada 06:00 besok.
+ */
+export function getNextDailySixAMMs(fromMs: number = Date.now()): number {
+  const now = new Date(fromMs);
+  const sixToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0);
+  if (fromMs < sixToday.getTime()) {
+    return sixToday.getTime();
+  }
+  const sixTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 6, 0, 0, 0);
+  return sixTomorrow.getTime();
+}
+
+function readDismissUntilMs(): number | null {
+  try {
+    const raw = localStorage.getItem(UPDATE_DISMISS_UNTIL_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= Date.now()) {
+      localStorage.removeItem(UPDATE_DISMISS_UNTIL_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function readAppliedBuildId(): string | null {
+  try {
+    return localStorage.getItem(APPLIED_UPDATE_BUILD_KEY);
+  } catch {
+    return null;
+  }
+}
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -127,7 +168,9 @@ export function useOnlineStatus() {
 
 export function useAppVersionUpdater() {
   const [pendingUpdate, setPendingUpdate] = useState<PendingAppUpdate | null>(null);
-  const [dismissedBuildKey, setDismissedBuildKey] = useState<string | null>(null);
+  const [dismissUntilMs, setDismissUntilMs] = useState<number | null>(() =>
+    typeof window !== 'undefined' ? readDismissUntilMs() : null
+  );
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [justUpdatedInfo, setJustUpdatedInfo] = useState<{
@@ -139,20 +182,30 @@ export function useAppVersionUpdater() {
   const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
   const lastCheckAtRef = useRef<number>(0);
 
-  // Detect if the app just reloaded into a newer version after an update
+  // Detect if the app just reloaded after an update
   useEffect(() => {
     try {
-      const prevVersion = localStorage.getItem(LAST_SEEN_VERSION_KEY);
-      const prevBuild = localStorage.getItem(LAST_SEEN_BUILD_KEY);
-      if (
-        prevVersion &&
-        prevBuild &&
-        (prevVersion !== CURRENT_APP_VERSION || prevBuild !== CURRENT_APP_BUILD_ID)
-      ) {
+      const pendingMarkerRaw = localStorage.getItem(PENDING_JUST_UPDATED_KEY);
+      if (pendingMarkerRaw) {
+        localStorage.removeItem(PENDING_JUST_UPDATED_KEY);
+        const parsed = JSON.parse(pendingMarkerRaw) as { version?: string; notes?: string };
         setJustUpdatedInfo({
-          version: CURRENT_APP_VERSION,
-          notes: CURRENT_APP_RELEASE_NOTES,
+          version: parsed.version || CURRENT_APP_VERSION,
+          notes: parsed.notes || CURRENT_APP_RELEASE_NOTES,
         });
+      } else {
+        const prevVersion = localStorage.getItem(LAST_SEEN_VERSION_KEY);
+        const prevBuild = localStorage.getItem(LAST_SEEN_BUILD_KEY);
+        if (
+          prevVersion &&
+          prevBuild &&
+          (prevVersion !== CURRENT_APP_VERSION || prevBuild !== CURRENT_APP_BUILD_ID)
+        ) {
+          setJustUpdatedInfo({
+            version: CURRENT_APP_VERSION,
+            notes: CURRENT_APP_RELEASE_NOTES,
+          });
+        }
       }
       localStorage.setItem(LAST_SEEN_VERSION_KEY, CURRENT_APP_VERSION);
       localStorage.setItem(LAST_SEEN_BUILD_KEY, CURRENT_APP_BUILD_ID);
@@ -160,6 +213,15 @@ export function useAppVersionUpdater() {
       // ignore storage errors
     }
   }, []);
+
+  // Auto-hide the post-update toast after 7 seconds
+  useEffect(() => {
+    if (!justUpdatedInfo) return;
+    const timer = window.setTimeout(() => {
+      setJustUpdatedInfo(null);
+    }, 7000);
+    return () => window.clearTimeout(timer);
+  }, [justUpdatedInfo]);
 
   const fetchRemoteVersion = useCallback(async (): Promise<RemoteVersionInfo | null> => {
     try {
@@ -172,7 +234,10 @@ export function useAppVersionUpdater() {
       if (!data || typeof data.version !== 'string') return null;
       return {
         version: data.version.trim(),
-        buildId: typeof data.buildId === 'string' && data.buildId.trim() ? data.buildId.trim() : data.version.trim(),
+        buildId:
+          typeof data.buildId === 'string' && data.buildId.trim()
+            ? data.buildId.trim()
+            : data.version.trim(),
         releasedAt: typeof data.releasedAt === 'string' ? data.releasedAt : undefined,
         notes: typeof data.notes === 'string' && data.notes.trim() ? data.notes.trim() : undefined,
       };
@@ -188,10 +253,11 @@ export function useAppVersionUpdater() {
         return pendingUpdate ? 'update_available' : 'up_to_date';
       }
       lastCheckAtRef.current = now;
-      if (manual) setCheckingUpdate(true);
+      if (manual) {
+        setCheckingUpdate(true);
+      }
 
       try {
-        // Ask Service Worker to check for byte-level script changes too
         if (swRegRef.current) {
           try {
             await swRegRef.current.update();
@@ -205,13 +271,27 @@ export function useAppVersionUpdater() {
           return pendingUpdate ? 'update_available' : 'error';
         }
 
-        const hasNewVersion =
-          remote.version !== CURRENT_APP_VERSION || remote.buildId !== CURRENT_APP_BUILD_ID;
+        const isDev = import.meta.env.DEV;
+        const hasVersionBump = remote.version !== CURRENT_APP_VERSION;
+        const hasBuildChange = !isDev && remote.buildId !== CURRENT_APP_BUILD_ID;
+        const hasNewVersion = hasVersionBump || hasBuildChange;
 
         if (hasNewVersion) {
-          if (manual) {
-            setDismissedBuildKey(null);
+          const alreadyAppliedBuild = readAppliedBuildId();
+          if (!manual && alreadyAppliedBuild === remote.buildId) {
+            return 'up_to_date';
           }
+
+          if (manual) {
+            try {
+              localStorage.removeItem(UPDATE_DISMISS_UNTIL_KEY);
+              localStorage.removeItem(APPLIED_UPDATE_BUILD_KEY);
+            } catch {
+              // ignore
+            }
+            setDismissUntilMs(null);
+          }
+
           setPendingUpdate((prev) => ({
             currentVersion: CURRENT_APP_VERSION,
             nextVersion: remote.version,
@@ -224,13 +304,47 @@ export function useAppVersionUpdater() {
           return 'update_available';
         }
 
-        return pendingUpdate ? 'update_available' : 'up_to_date';
+        try {
+          localStorage.removeItem(APPLIED_UPDATE_BUILD_KEY);
+        } catch {
+          // ignore
+        }
+        setPendingUpdate(null);
+        return 'up_to_date';
       } finally {
         if (manual) setCheckingUpdate(false);
       }
     },
     [fetchRemoteVersion, pendingUpdate]
   );
+
+  // Re-enable prompt automatically at the next 06:00 boundary if app stays open overnight
+  useEffect(() => {
+    if (dismissUntilMs === null) return;
+    const remainingMs = dismissUntilMs - Date.now();
+    if (remainingMs <= 0) {
+      try {
+        localStorage.removeItem(UPDATE_DISMISS_UNTIL_KEY);
+      } catch {
+        // ignore
+      }
+      setDismissUntilMs(null);
+      void checkForUpdates(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.removeItem(UPDATE_DISMISS_UNTIL_KEY);
+      } catch {
+        // ignore
+      }
+      setDismissUntilMs(null);
+      void checkForUpdates(false);
+    }, remainingMs + 500);
+
+    return () => window.clearTimeout(timer);
+  }, [dismissUntilMs, checkForUpdates]);
 
   // Register VitePWA Service Worker with prompt-based update notification
   useEffect(() => {
@@ -243,12 +357,25 @@ export function useAppVersionUpdater() {
       onNeedRefresh() {
         void (async () => {
           const remote = await fetchRemoteVersion();
-          setDismissedBuildKey(null);
+          const isDev = import.meta.env.DEV;
+          const nextVersion = remote?.version || CURRENT_APP_VERSION;
+          const nextBuildId = remote?.buildId || CURRENT_APP_BUILD_ID;
+
+          // Ignore spurious dev SW refreshes when app version hasn't changed
+          if (isDev && nextVersion === CURRENT_APP_VERSION) {
+            return;
+          }
+
+          const alreadyApplied = readAppliedBuildId();
+          if (alreadyApplied && alreadyApplied === nextBuildId) {
+            return;
+          }
+
           setPendingUpdate({
             currentVersion: CURRENT_APP_VERSION,
-            nextVersion: remote?.version || CURRENT_APP_VERSION,
+            nextVersion,
             currentBuildId: CURRENT_APP_BUILD_ID,
-            nextBuildId: remote?.buildId || `${CURRENT_APP_VERSION}-new`,
+            nextBuildId,
             notes: remote?.notes || 'Versi baru aplikasi siap dipasang.',
             releasedAt: remote?.releasedAt,
             viaServiceWorker: true,
@@ -276,6 +403,11 @@ export function useAppVersionUpdater() {
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
+        // Expire 06:00 suppression if we crossed 06:00 while app was backgrounded
+        const activeDismissUntil = readDismissUntilMs();
+        if (activeDismissUntil === null && dismissUntilMs !== null) {
+          setDismissUntilMs(null);
+        }
         void checkForUpdates(false);
       }
     };
@@ -289,20 +421,32 @@ export function useAppVersionUpdater() {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [checkForUpdates, fetchRemoteVersion]);
+  }, [checkForUpdates, dismissUntilMs, fetchRemoteVersion]);
 
   const applyUpdate = useCallback(async () => {
+    if (applyingUpdate) return;
+    const targetUpdate = pendingUpdate;
     setApplyingUpdate(true);
+
     try {
-      if (updateSwFnRef.current && pendingUpdate?.viaServiceWorker) {
-        await updateSwFnRef.current(true);
-        // Fallback reload if controllerchange doesn't fire within 1.5s
-        window.setTimeout(() => {
-          window.location.reload();
-        }, 1500);
-        return;
+      if (targetUpdate) {
+        try {
+          localStorage.setItem(APPLIED_UPDATE_BUILD_KEY, targetUpdate.nextBuildId);
+          localStorage.setItem(
+            PENDING_JUST_UPDATED_KEY,
+            JSON.stringify({
+              version: targetUpdate.nextVersion,
+              notes: targetUpdate.notes,
+              at: Date.now(),
+            })
+          );
+          localStorage.removeItem(UPDATE_DISMISS_UNTIL_KEY);
+        } catch {
+          // ignore storage error
+        }
       }
 
+      // 1. Clear stale browser caches so fresh assets are fetched
       if ('caches' in window) {
         try {
           const keys = await caches.keys();
@@ -312,31 +456,70 @@ export function useAppVersionUpdater() {
         }
       }
 
-      if (swRegRef.current) {
+      // 2. Activate any waiting Service Worker without hanging forever
+      if ('serviceWorker' in navigator) {
         try {
-          await swRegRef.current.update();
-          if (swRegRef.current.waiting) {
-            swRegRef.current.waiting.postMessage({ type: 'SKIP_WAITING' });
+          const waitForControllerChange = new Promise<void>((resolve) => {
+            const onChange = () => {
+              navigator.serviceWorker.removeEventListener('controllerchange', onChange);
+              resolve();
+            };
+            navigator.serviceWorker.addEventListener('controllerchange', onChange);
+            window.setTimeout(() => {
+              navigator.serviceWorker.removeEventListener('controllerchange', onChange);
+              resolve();
+            }, 1200);
+          });
+
+          if (swRegRef.current) {
+            await swRegRef.current.update().catch(() => undefined);
+            if (swRegRef.current.waiting) {
+              swRegRef.current.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+          }
+
+          if (updateSwFnRef.current && targetUpdate?.viaServiceWorker) {
+            await Promise.race([
+              updateSwFnRef.current(false).catch(() => undefined),
+              new Promise<void>((resolve) => window.setTimeout(resolve, 1000)),
+            ]);
+          }
+
+          if (swRegRef.current?.waiting) {
+            await waitForControllerChange;
           }
         } catch {
-          // ignore
+          // ignore SW activation error
         }
       }
 
-      window.location.reload();
-    } catch {
-      window.location.reload();
+      // 3. Prime latest version metadata with cache bypass
+      await fetchRemoteVersion();
+    } finally {
+      // 4. Close the notification popup cleanly and refresh to load the updated bundle
+      setDismissUntilMs(null);
+      setPendingUpdate(null);
+      setApplyingUpdate(false);
+
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 150);
     }
-  }, [pendingUpdate]);
+  }, [applyingUpdate, fetchRemoteVersion, pendingUpdate]);
 
   const dismissUpdatePrompt = useCallback(() => {
-    if (pendingUpdate) {
-      setDismissedBuildKey(pendingUpdate.nextBuildId);
+    if (applyingUpdate) return;
+    const nextSixAm = getNextDailySixAMMs(Date.now());
+    try {
+      localStorage.setItem(UPDATE_DISMISS_UNTIL_KEY, String(nextSixAm));
+    } catch {
+      // ignore storage errors
     }
-  }, [pendingUpdate]);
+    setDismissUntilMs(nextSixAm);
+  }, [applyingUpdate]);
 
-  const visibleUpdate =
-    pendingUpdate && dismissedBuildKey !== pendingUpdate.nextBuildId ? pendingUpdate : null;
+  const isSuppressedUntilSixAM = dismissUntilMs !== null && Date.now() < dismissUntilMs;
+  const visibleUpdate = pendingUpdate && !isSuppressedUntilSixAM ? pendingUpdate : null;
 
   return {
     currentVersion: CURRENT_APP_VERSION,

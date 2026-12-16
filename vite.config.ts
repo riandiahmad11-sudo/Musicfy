@@ -25,7 +25,7 @@ function readAppPackageMeta(): {version: string; releaseNotes: string} {
   }
 }
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
   const {version, releaseNotes} = readAppPackageMeta();
   const shortSha = (process.env.GITHUB_SHA || process.env.VITE_GIT_SHA || '').trim().slice(0, 7);
   const now = new Date();
@@ -36,7 +36,12 @@ export default defineConfig(() => {
     String(now.getUTCHours()).padStart(2, '0'),
     String(now.getUTCMinutes()).padStart(2, '0'),
   ].join('');
-  const buildId = shortSha ? `${version}+${shortSha}` : `${version}+${stamp}`;
+  const buildId =
+    command === 'serve'
+      ? `${version}-dev`
+      : shortSha
+      ? `${version}+${shortSha}`
+      : `${version}+${stamp}`;
   const releasedAt = now.toISOString();
 
   const versionPayload = JSON.stringify(

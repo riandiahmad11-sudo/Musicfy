@@ -230,21 +230,26 @@ export const AppUpdatePrompt: React.FC<AppUpdatePromptProps> = ({
               Pembaruan Aplikasi · {versionTitle}
             </p>
             <h3 className="font-display text-sm font-bold text-neutral-900 dark:text-white mt-0.5">
-              Versi terbaru {versionTitle} siap digunakan
+              {isSameSemverDifferentBuild
+                ? `Pembaruan terbaru v${update.nextVersion} siap dipasang`
+                : `Versi terbaru ${versionTitle} siap digunakan`}
             </h3>
             <p className="text-xs text-neutral-600 dark:text-neutral-400 mt-1 line-clamp-2">
               {update.notes}
             </p>
             <p className="text-[11px] text-neutral-500 dark:text-neutral-500 font-mono-tabular mt-1">
-              Terpasang: v{update.currentVersion} → Terbaru: v{update.nextVersion}
+              {update.currentVersion === update.nextVersion
+                ? `Build baru tersedia untuk v${update.nextVersion}`
+                : `Terpasang: v${update.currentVersion} → Terbaru: v${update.nextVersion}`}
             </p>
           </div>
         </div>
         <button
           type="button"
           onClick={onDismiss}
+          disabled={applying}
           aria-label="Tutup pemberitahuan pembaruan"
-          className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer shrink-0"
+          className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 disabled:opacity-40 cursor-pointer shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
@@ -255,7 +260,7 @@ export const AppUpdatePrompt: React.FC<AppUpdatePromptProps> = ({
           type="button"
           onClick={onDismiss}
           disabled={applying}
-          className="px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
         >
           Nanti
         </button>
@@ -266,7 +271,13 @@ export const AppUpdatePrompt: React.FC<AppUpdatePromptProps> = ({
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FF5A00] hover:bg-[#E04F00] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${applying ? 'animate-spin' : ''}`} />
-          <span>{applying ? 'Memperbarui...' : `Perbarui ke v${update.nextVersion}`}</span>
+          <span>
+            {applying
+              ? 'Memperbarui...'
+              : update.currentVersion === update.nextVersion
+              ? 'Perbarui Sekarang'
+              : `Perbarui ke v${update.nextVersion}`}
+          </span>
         </button>
       </div>
     </div>
