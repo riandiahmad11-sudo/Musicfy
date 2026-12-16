@@ -1,0 +1,298 @@
+import React, { useEffect, useRef } from 'react';
+import { EyeOff, Maximize2, Mic2, Minimize2 } from 'lucide-react';
+import { Track } from '../types';
+
+interface SyncedLyricsPanelProps {
+  track: Track | null;
+  currentTime: number;
+  expanded: boolean;
+  karaokeMode: boolean;
+  karaokeLoading?: boolean;
+  lyricOffsetSec: number;
+  onToggleExpand: () => void;
+  onHideLyrics: () => void;
+  onToggleKaraoke: () => void;
+  onAdjustLyricOffset: (deltaSec: number) => void;
+  onSeek: (timeSec: number) => void;
+}
+
+export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
+  track,
+  currentTime,
+  expanded,
+  karaokeMode,
+  karaokeLoading = false,
+  lyricOffsetSec,
+  onToggleExpand,
+  onHideLyrics,
+  onToggleKaraoke,
+  onAdjustLyricOffset,
+  onSeek,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const activeLineRef = useRef<HTMLButtonElement>(null);
+
+  const lyrics = track?.lyrics ?? [];
+
+  // Compensate player IFrame decoder latency + human LRC tap delay (+0.65s base lead + user nudge)
+  const syncTime = Math.max(0, currentTime + 0.65 + lyricOffsetSec);
+  let activeIndex = -1;
+  for (let i = 0; i < lyrics.length; i++) {
+    if (syncTime >= lyrics[i].timeSec) {
+      activeIndex = i;
+    } else {
+      break;
+    }
+  }
+
+  // Detect true instrumental interludes (>9s without a new lyric line)
+  const currentLine = activeIndex >= 0 ? lyrics[activeIndex] : null;
+  const nextLine = activeIndex >= 0 && activeIndex + 1 < lyrics.length ? lyrics[activeIndex + 1] : null;
+  const rawGap =
+    currentLine && nextLine
+      ? Math.max(0.5, nextLine.timeSec - currentLine.timeSec)
+      : currentLine?.endTimeSec
+      ? Math.max(0.5, currentLine.endTimeSec - currentLine.timeSec)
+      : 5.5;
+  const inInstrumentalGap = Boolean(
+    currentLine && rawGap > 9.0 && syncTime > currentLine.timeSec + 6.5
+  );
+
+  // Track user manual scrolling interaction so auto-scroll doesn't fight the user
+  const userInteractedRef = useRef(false);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const handleScroll = () => {
+      // If user scrolls manually, pause auto-scrolling temporarily
+      userInteractedRef.current = true;
+      if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
+      scrollTimeoutRef.current = window.setTimeout(() => {
+        userInteractedRef.current = false;
+      }, 4000);
+    };
+    el.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', handleScroll);
+      if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
+    };
+  }, []);
+
+  const scrollTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (activeLineRef.current && containerRef.current && !inInstrumentalGap && !userInteractedRef.current) {
+      activeLineRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }
+  }, [activeIndex, track?.id, inInstrumentalGap]);
+
+  if (!track) {
+    return (
+      <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 bg-neutral-50/50 dark:bg-[#15171E] text-center space-y-3">
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            onClick={onHideLyrics}
+            aria-label="Sembunyikan lirik lagu"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 hover:border-[#FF5A00] hover:text-[#FF5A00] transition-colors cursor-pointer"
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+            <span>Sembunyikan</span>
+          </button>
+        </div>
+        <div>
+          <p className="font-display text-sm font-semibold text-neutral-700 dark:text-neutral-200">
+            Lirik Lagu
+          </p>
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+            Putar lagu untuk menampilkan lirik.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Vocal delivery completes in ~76% of the inter-line gap before breath/pause into next stanza
+  const lineStart = currentLine ? currentLine.timeSec : 0;
+  const wordsCount = currentLine ? Math.max(1, currentLine.text.split(/\s+/).filter(Boolean).length) : 4;
+  const estimatedPhraseMax = Math.max(2.2, Math.min(6.4, wordsCount * 0.42 + 0.9));
+  const sungDuration = Math.max(0.75, Math.min(rawGap * 0.76, estimatedPhraseMax));
+  const lineProgress =
+    currentLine && !inInstrumentalGap
+      ? Math.min(1, Math.max(0, (syncTime - lineStart) / sungDuration))
+      : 0;
+
+  return (
+    <div
+      className={
+        expanded
+          ? 'fixed inset-0 w-screen h-screen z-[100] bg-white dark:bg-[#0D0E12] flex flex-col overflow-hidden px-6 py-6 md:px-12 md:py-10'
+          : 'border border-neutral-200 dark:border-neutral-800 rounded-2xl bg-neutral-50/60 dark:bg-[#15171E] flex flex-col overflow-hidden'
+      }
+    >
+      {/* Minimal Header: Title, Karaoke Toggle, Subtle Sync Nudge & Expand */}
+      <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-neutral-200/80 dark:border-neutral-800">
+        <div className="min-w-0">
+          <p className="font-display text-sm font-bold text-neutral-900 dark:text-white truncate">
+            {track.title}
+          </p>
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+            {track.artist}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Sync fine-tune nudge */}
+          <div className="hidden sm:inline-flex items-center rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] text-[10px] font-mono-tabular">
+            <button
+              type="button"
+              onClick={() => onAdjustLyricOffset(-0.5)}
+              title="Mundurkan sorotan lirik 0.5 detik"
+              aria-label="Mundurkan sorotan lirik 0.5 detik"
+              className="px-1.5 py-1 text-neutral-500 hover:text-[#FF5A00] transition-colors cursor-pointer"
+            >
+              -0.5s
+            </button>
+            {lyricOffsetSec !== 0 && (
+              <span className="px-1 text-[#FF5A00] font-semibold">
+                {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}` : lyricOffsetSec.toFixed(1)}s
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => onAdjustLyricOffset(0.5)}
+              title="Majukan sorotan lirik 0.5 detik"
+              aria-label="Majukan sorotan lirik 0.5 detik"
+              className="px-1.5 py-1 text-neutral-500 hover:text-[#FF5A00] transition-colors cursor-pointer"
+            >
+              +0.5s
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleKaraoke}
+            disabled={karaokeLoading}
+            title={karaokeMode ? 'Matikan Mode Karaoke (kembalikan vokal asli)' : 'Aktifkan Mode Karaoke (hilangkan vokal)'}
+            aria-label="Mode Karaoke"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              karaokeMode
+                ? 'bg-[#FF5A00] text-white'
+                : 'border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-[#FF5A00] hover:text-[#FF5A00]'
+            }`}
+          >
+            {karaokeLoading ? (
+              <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+            ) : (
+              <Mic2 className="w-3.5 h-3.5" />
+            )}
+            <span>{karaokeMode ? 'Vokal Dihapus' : 'Karaoke'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            title={expanded ? 'Perkecil tampilan lirik' : 'Perbesar tampilan lirik'}
+            aria-label={expanded ? 'Perkecil tampilan lirik' : 'Perbesar tampilan lirik'}
+            className="p-2 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-[#FF5A00] hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+          >
+            {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={onHideLyrics}
+            title="Sembunyikan lirik lagu"
+            aria-label="Sembunyikan lirik lagu"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:border-[#FF5A00] hover:text-[#FF5A00] transition-colors cursor-pointer shrink-0"
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Sembunyikan</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Pure Lyrics Text Viewport */}
+      <div
+        ref={containerRef}
+        className={`flex-1 overflow-y-auto px-5 py-6 ${
+          expanded ? 'max-w-3xl mx-auto w-full py-10 space-y-5' : 'max-h-[420px] space-y-3'
+        }`}
+      >
+        {lyrics.length === 0 ? (
+          <p className="py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
+            Lirik belum tersedia untuk lagu ini.
+          </p>
+        ) : (
+          lyrics.map((line, index) => {
+            const isActive = index === activeIndex && !inInstrumentalGap;
+            const isPast = index < activeIndex || (index === activeIndex && inInstrumentalGap);
+
+            if (!isActive) {
+              return (
+                <button
+                  key={`${track.id}-${line.timeSec}-${index}`}
+                  type="button"
+                  onClick={() => onSeek(line.timeSec)}
+                  className={`block w-full text-left font-display leading-snug transition-colors duration-200 cursor-pointer ${
+                    expanded ? 'text-2xl md:text-3xl font-bold' : 'text-[15px] md:text-base font-semibold'
+                  } ${
+                    isPast
+                      ? 'text-neutral-300 dark:text-neutral-600 hover:text-neutral-500 dark:hover:text-neutral-400'
+                      : 'text-neutral-400 dark:text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'
+                  }`}
+                >
+                  {line.text}
+                </button>
+              );
+            }
+
+            // Tempo-weighted word-by-word highlight on the active line
+            const words = line.text.split(/\s+/).filter(Boolean);
+            const wordWeights = words.map((w) => Math.max(2, w.replace(/[^a-zA-Z0-9]/g, '').length) + 1.0);
+            const totalWeight = wordWeights.reduce((acc, w) => acc + w, 0) || 1;
+            let runningWeight = 0;
+
+            return (
+              <button
+                key={`${track.id}-${line.timeSec}-${index}`}
+                ref={activeLineRef}
+                type="button"
+                onClick={() => onSeek(line.timeSec)}
+                className={`block w-full text-left font-display leading-snug cursor-pointer ${
+                  expanded ? 'text-2xl md:text-4xl font-extrabold' : 'text-base md:text-lg font-bold'
+                }`}
+              >
+                {words.map((word, wIdx) => {
+                  const startFrac = runningWeight / totalWeight;
+                  runningWeight += wordWeights[wIdx];
+                  const endFrac = runningWeight / totalWeight;
+                  const triggerFrac = startFrac + (endFrac - startFrac) * 0.15;
+                  const lit = lineProgress >= triggerFrac;
+                  return (
+                    <React.Fragment key={`${wIdx}-${word}`}>
+                      <span
+                        className={`transition-colors duration-75 ${
+                          lit
+                            ? 'text-[#FF5A00]'
+                            : 'text-neutral-900/35 dark:text-white/35'
+                        }`}
+                      >
+                        {word}
+                      </span>
+                      {wIdx < words.length - 1 ? ' ' : ''}
+                    </React.Fragment>
+                  );
+                })}
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+});

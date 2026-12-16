@@ -1,0 +1,623 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, listening preferences, followed artists, and notification read state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "favoriteGenres": {
+          "type": "array",
+          "description": "Bounded list of up to 10 favorite genre names."
+        },
+        "followedArtistIds": {
+          "type": "array",
+          "description": "Bounded list of up to 50 followed artist IDs."
+        },
+        "readReleaseIds": {
+          "type": "array",
+          "description": "Bounded list of up to 100 read release notification IDs."
+        },
+        "preferredQuality": {
+          "type": "string",
+          "enum": ["lossless", "high", "standard"]
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "preferredMood": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "preferredVibeSource": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "onboardingCompleted": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "preferredQuality", "theme", "createdAt", "updatedAt"]
+    },
+    "CollaborativePlaylist": {
+      "title": "CollaborativePlaylist",
+      "description": "Real-time collaborative music playlist shareable with friends.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "shareCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isCollaborative": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "ownerId", "ownerName", "shareCode", "isCollaborative", "createdAt", "updatedAt"]
+    },
+    "PlaylistMember": {
+      "title": "PlaylistMember",
+      "description": "Public collaborator identity inside a playlist (no PII email).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "editor"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "joinedAt"]
+    },
+    "PlaylistTrack": {
+      "title": "PlaylistTrack",
+      "description": "A track added to a collaborative playlist by a member.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "source": {
+          "type": "string",
+          "enum": ["spotify", "apple_music", "youtube_music", "joox", "musicfy_ai"]
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "streamUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "durationSec": {
+          "type": "integer"
+        },
+        "bpm": {
+          "type": "integer"
+        },
+        "musicalKey": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "addedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["trackId", "title", "artist", "source", "durationSec", "addedByUid", "addedByName", "addedAt"]
+    },
+    "AiTrack": {
+      "title": "AiTrack",
+      "description": "Original AI-composed song created by a user in Musicfy AI Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "mood": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "bpm": {
+          "type": "integer"
+        },
+        "musicalKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "durationSec": {
+          "type": "integer"
+        },
+        "chords": {
+          "type": "array",
+          "description": "Bounded list of up to 32 chord symbols."
+        },
+        "lyricsLrc": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "artist", "genre", "mood", "bpm", "musicalKey", "durationSec", "chords", "lyricsLrc", "createdAt"]
+    },
+    "UserLikedTrack": {
+      "title": "UserLikedTrack",
+      "description": "A track liked/favorited by a specific Google account user for personal music curation.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "durationSec": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["spotify", "apple_music", "youtube_music", "joox", "musicfy_ai", "musicfy_catalog"]
+        },
+        "likedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["trackId", "title", "artist", "durationSec", "source", "likedAt"]
+    },
+    "UserListeningHistory": {
+      "title": "UserListeningHistory",
+      "description": "Per-account listening history entry used to drive personalized recommendations.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "durationSec": {
+          "type": "integer"
+        },
+        "playCount": {
+          "type": "integer"
+        },
+        "lastPlayedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["trackId", "title", "artist", "durationSec", "playCount", "lastPlayedAt"]
+    },
+    "ScheduledRecommendationsConfig": {
+      "title": "ScheduledRecommendationsConfig",
+      "description": "Global admin-curated scheduled song and artist recommendations synced to all users.",
+      "type": "object",
+      "properties": {
+        "recs": {
+          "type": "array",
+          "description": "Bounded list of up to 100 scheduled recommendation entries."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["recs", "updatedAt"]
+    },
+    "HomeBannerConfig": {
+      "title": "HomeBannerConfig",
+      "description": "Global admin-customized hero feature banner slides synced to all users.",
+      "type": "object",
+      "properties": {
+        "slides": {
+          "type": "array",
+          "description": "Bounded list of up to 10 hero banner slides."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["slides", "updatedAt"]
+    },
+    "UserFollowedPodcast": {
+      "title": "UserFollowedPodcast",
+      "description": "A podcast show followed by a specific Google account user.",
+      "type": "object",
+      "properties": {
+        "podcastId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "podcastRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "publisher": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "episodeCount": {
+          "type": "integer"
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "followedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["podcastId", "podcastRef", "title", "publisher", "genre", "followedAt"]
+    },
+    "PodcastFollowStat": {
+      "title": "PodcastFollowStat",
+      "description": "Public aggregated follower count for a podcast show used to rank Trending Podcasts.",
+      "type": "object",
+      "properties": {
+        "podcastId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "podcastRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "publisher": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "episodeCount": {
+          "type": "integer"
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "followerCount": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["podcastId", "podcastRef", "title", "publisher", "genre", "followerCount", "updatedAt"]
+    },
+    "MusicianTrack": {
+      "title": "MusicianTrack",
+      "description": "Original song uploaded by a musician with audio stream path, cover art, metadata, and optional synchronized LRC lyrics.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "artistName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "album": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "mood": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "releaseYear": {
+          "type": "integer"
+        },
+        "durationSec": {
+          "type": "integer"
+        },
+        "bpm": {
+          "type": "integer"
+        },
+        "musicalKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "lyricsLrc": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "streamUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "playCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "artistName", "album", "genre", "mood", "releaseYear", "durationSec", "bpm", "musicalKey", "lyricsLrc", "streamUrl", "isPublished", "playCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and listening settings owned strictly by userId."
+    },
+    "/users/{userId}/likedTracks/{trackId}": {
+      "schema": { "$ref": "#/entities/UserLikedTrack" },
+      "description": "Private liked tracks belonging strictly to userId."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/UserListeningHistory" },
+      "description": "Private listening history belonging strictly to userId."
+    },
+    "/users/{userId}/followedPodcasts/{podcastId}": {
+      "schema": { "$ref": "#/entities/UserFollowedPodcast" },
+      "description": "Private list of podcast shows followed by userId."
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/CollaborativePlaylist" },
+      "description": "Personal and collaborative playlists owned by ownerId."
+    },
+    "/playlists/{playlistId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/PlaylistMember" },
+      "description": "Collaborator roster for a playlist (public displayName & avatar only, no PII)."
+    },
+    "/playlists/{playlistId}/tracks/{itemId}": {
+      "schema": { "$ref": "#/entities/PlaylistTrack" },
+      "description": "Tracks inside a playlist, synced in real time."
+    },
+    "/aiTracks/{trackId}": {
+      "schema": { "$ref": "#/entities/AiTrack" },
+      "description": "Original songs composed by users via Musicfy AI Studio."
+    },
+    "/musicianTracks/{trackId}": {
+      "schema": { "$ref": "#/entities/MusicianTrack" },
+      "description": "Original songs uploaded and published by musicians (zero PII; public when isPublished is true)."
+    },
+    "/settings/scheduled_recommendations": {
+      "schema": { "$ref": "#/entities/ScheduledRecommendationsConfig" },
+      "description": "Global admin-curated scheduled home recommendations readable by all users."
+    },
+    "/settings/home_banner": {
+      "schema": { "$ref": "#/entities/HomeBannerConfig" },
+      "description": "Global admin-customized home banner slides readable by all users."
+    },
+    "/podcastFollowStats/{podcastId}": {
+      "schema": { "$ref": "#/entities/PodcastFollowStat" },
+      "description": "Public podcast follower leaderboard counters updated atomically alongside user followedPodcasts."
+    }
+  }
+}

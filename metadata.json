@@ -1,0 +1,6 @@
+{
+  "name": "music-fy",
+  "description": "Platform streaming musik lossless music-fy dengan lirik sinkron real-time, mode offline, daftar putar kolaboratif, pencarian AI, dan studio komposisi lagu AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
