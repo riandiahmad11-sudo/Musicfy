@@ -2451,10 +2451,14 @@ export default function App() {
 
       currentYtVideoIdRef.current = null;
       pendingYtRef.current = null;
-      audioRef.current?.pause();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+        audioRef.current.src = '';
+      }
       if (ytReadyRef.current && ytPlayerRef.current) {
         try {
-          ytPlayerRef.current.pauseVideo();
+          ytPlayerRef.current.stopVideo?.();
         } catch {
           // ignore
         }
