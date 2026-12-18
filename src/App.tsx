@@ -404,6 +404,8 @@ export default function App() {
   const failedYtIdsRef = useRef<Record<string, Set<string>>>({});
   const ytCandidatesCacheRef = useRef<Record<string, Array<{ ref: string; durationSec?: number }>>>({});
   const activeEngineRef = useRef<'stream' | 'audio'>('stream');
+  const [activeEngine, setActiveEngine] = useState<'stream' | 'audio'>('stream');
+  const lastSeekAtMsRef = useRef<number>(0);
   const directStreamFallbackRef = useRef<{
     reqId: number;
     trackId: string;
@@ -420,8 +422,19 @@ export default function App() {
   const pendingResumeSeekRef = useRef<{ trackId: string; sec: number } | null>(null);
   const videoClipWasPlayingAudioRef = useRef(false);
   const playbackAnchorRef = useRef<{ engineTime: number; perfMs: number }>({ engineTime: 0, perfMs: 0 });
-  const lyricOffsetsMapRef = useRef<Record<string, number>>({});
-  const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
+  const lyricOffsetsMapRef = useRef<Record<string, number>>((() => {
+    try {
+      const raw = window.localStorage.getItem('musicfy_lyric_offsets_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed as Record<string, number>;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  })());
+  const [lyricOffsetSec, setLyricOffsetSec] = useState(() => lyricOffsetsMapRef.current[TRACKS[0].id] ?? 0);
   const [karaokeMode, setKaraokeMode] = useState(false);
   const [karaokeLoading, setKaraokeLoading] = useState(false);
   const karaokeModeRef = useRef(false);
@@ -1702,6 +1715,7 @@ export default function App() {
       clearPodcastFallbackWatchdog();
       clearStreamStartWatchdog();
       activeEngineRef.current = 'audio';
+      setActiveEngine('audio');
       stopBgKeepAlive();
       try {
         ytPlayerRef.current?.pauseVideo();
@@ -2496,6 +2510,8 @@ export default function App() {
       setCurrentTrack(nextTrack);
       activeTrackRef.current = nextTrack;
       setLyricOffsetSec(lyricOffsetsMapRef.current[track.id] ?? 0);
+      currentTimeRef.current = 0;
+      lastSeekAtMsRef.current = performance.now();
       setCurrentTime(0);
       playbackAnchorRef.current = { engineTime: 0, perfMs: performance.now() };
       const isPodcastStream = Boolean(
@@ -2535,6 +2551,7 @@ export default function App() {
         const decodedId = decodeMediaRef(mediaRefToken);
         if (!decodedId) return;
         activeEngineRef.current = 'stream';
+        setActiveEngine('stream');
         audioRef.current?.pause();
         currentYtVideoIdRef.current = mediaRefToken;
         if (!autoPlay) {
@@ -2766,13 +2783,47 @@ export default function App() {
       setLyricOffsetSec((prev) => {
         const next = Math.max(-6, Math.min(6, Number((prev + deltaSec).toFixed(1))));
         if (activeTrackRef.current) {
-          lyricOffsetsMapRef.current[activeTrackRef.current.id] = next;
+          if (next === 0) {
+            delete lyricOffsetsMapRef.current[activeTrackRef.current.id];
+          } else {
+            lyricOffsetsMapRef.current[activeTrackRef.current.id] = next;
+          }
+          try {
+            window.localStorage.setItem('musicfy_lyric_offsets_v1', JSON.stringify(lyricOffsetsMapRef.current));
+          } catch {
+            // ignore storage quota errors
+          }
         }
         return next;
       });
     },
     []
   );
+
+  const handleResetLyricOffset = useCallback(() => {
+    setLyricOffsetSec(0);
+    if (activeTrackRef.current) {
+      delete lyricOffsetsMapRef.current[activeTrackRef.current.id];
+      try {
+        window.localStorage.setItem('musicfy_lyric_offsets_v1', JSON.stringify(lyricOffsetsMapRef.current));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+  }, []);
+
+  const getPlaybackTimeSec = useCallback(() => {
+    if (activeEngineRef.current === 'audio' && audioRef.current) {
+      const t = audioRef.current.currentTime;
+      return Number.isFinite(t) ? t : currentTimeRef.current;
+    }
+    if (!isPlayingRef.current) {
+      return currentTimeRef.current;
+    }
+    const anchor = playbackAnchorRef.current;
+    const elapsed = Math.max(0, (performance.now() - anchor.perfMs) / 1000);
+    return anchor.engineTime + Math.min(0.30, elapsed);
+  }, []);
 
   const handleToggleKaraoke = useCallback(async () => {
     const nextKaraoke = !karaokeModeRef.current;
@@ -2840,6 +2891,7 @@ export default function App() {
       const decodedKaraoke = decodeMediaRef(karaokeRef);
       if (karaokeRef && decodedKaraoke && streamReady && ytReadyRef.current && ytPlayerRef.current) {
         activeEngineRef.current = 'stream';
+        setActiveEngine('stream');
         audioRef.current?.pause();
         currentYtVideoIdRef.current = karaokeRef;
         try {
@@ -2865,6 +2917,7 @@ export default function App() {
     const decodedOriginal = decodeMediaRef(originalRef);
     if (originalRef && decodedOriginal && ytReadyRef.current && ytPlayerRef.current) {
       activeEngineRef.current = 'stream';
+      setActiveEngine('stream');
       audioRef.current?.pause();
       currentYtVideoIdRef.current = originalRef;
       try {
@@ -3494,6 +3547,10 @@ export default function App() {
       } else if (audioRef.current) {
         audioRef.current.currentTime = 0;
       }
+      const nowMs = performance.now();
+      currentTimeRef.current = 0;
+      lastSeekAtMsRef.current = nowMs;
+      playbackAnchorRef.current = { engineTime: 0, perfMs: nowMs };
       setCurrentTime(0);
       return;
     }
@@ -3505,10 +3562,12 @@ export default function App() {
 
   const handleSeek = useCallback(
     (timeSec: number) => {
+      const nowMs = performance.now();
       currentTimeRef.current = timeSec;
-      lastUiTimeCommitRef.current = performance.now();
+      lastSeekAtMsRef.current = nowMs;
+      lastUiTimeCommitRef.current = nowMs;
       setCurrentTime(timeSec);
-      playbackAnchorRef.current = { engineTime: timeSec, perfMs: performance.now() };
+      playbackAnchorRef.current = { engineTime: timeSec, perfMs: nowMs };
       if (activeEngineRef.current === 'stream') {
         if (ytReadyRef.current && ytPlayerRef.current) {
           try {
@@ -3791,6 +3850,12 @@ export default function App() {
       } catch {
         // ignore
       }
+    } else if (activeEngineRef.current === 'audio' && audioRef.current) {
+      const t0 = audioRef.current.currentTime;
+      playbackAnchorRef.current = {
+        engineTime: Number.isFinite(t0) ? t0 : 0,
+        perfMs: performance.now(),
+      };
     }
 
     const commitThrottledTime = (nextTimeSec: number, nowMs: number) => {
@@ -3808,17 +3873,27 @@ export default function App() {
         if (ytReadyRef.current && ytPlayerRef.current) {
           try {
             const ytTime = ytPlayerRef.current.getCurrentTime?.();
-            if (typeof ytTime === 'number' && Number.isFinite(ytTime)) {
+            if (typeof ytTime === 'number' && Number.isFinite(ytTime) && ytTime >= 0) {
               const anchor = playbackAnchorRef.current;
               const elapsedSinceAnchor = Math.max(0, (now - anchor.perfMs) / 1000);
-              const predicted = anchor.engineTime + elapsedSinceAnchor;
+              const isRecentSeekOrLoad = now - lastSeekAtMsRef.current < 900;
 
-              if (Math.abs(ytTime - anchor.engineTime) > 0.015 || Math.abs(ytTime - predicted) > 0.25) {
-                playbackAnchorRef.current = { engineTime: ytTime, perfMs: now };
-                commitThrottledTime(ytTime, now);
+              if (Math.abs(ytTime - anchor.engineTime) > 0.025) {
+                // YouTube's getCurrentTime() ticked forward (or user seeked).
+                // Suppress tiny <0.35s backward decoder jitter unless a seek/reset just happened.
+                if (
+                  ytTime >= currentTimeRef.current - 0.06 ||
+                  Math.abs(ytTime - currentTimeRef.current) > 0.45 ||
+                  isRecentSeekOrLoad
+                ) {
+                  playbackAnchorRef.current = { engineTime: ytTime, perfMs: now };
+                  commitThrottledTime(ytTime, now);
+                }
               } else {
-                // Micro-interpolate smoothly between ~200ms ticks (capped at +0.28s)
-                commitThrottledTime(anchor.engineTime + Math.min(0.28, elapsedSinceAnchor), now);
+                // Smoothly bridge the ~220ms IFrame API quantization step without snapping backwards on >250ms ticks
+                const extrapolated = anchor.engineTime + Math.min(0.30, elapsedSinceAnchor);
+                const safeTime = isRecentSeekOrLoad ? extrapolated : Math.max(currentTimeRef.current, extrapolated);
+                commitThrottledTime(safeTime, now);
               }
             }
           } catch {
@@ -3826,7 +3901,9 @@ export default function App() {
           }
         }
       } else if (audioRef.current && !audioRef.current.paused) {
-        commitThrottledTime(audioRef.current.currentTime, now);
+        const audioTime = audioRef.current.currentTime;
+        playbackAnchorRef.current = { engineTime: audioTime, perfMs: now };
+        commitThrottledTime(audioTime, now);
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -3880,7 +3957,12 @@ export default function App() {
           const ytDur = ytPlayerRef.current.getDuration();
           if (Number.isFinite(ytTime) && ytTime >= 0) {
             pos = ytTime;
-            setCurrentTime(ytTime);
+            // Update React time from background watchdog only when rAF is paused or clock drifted > 1s
+            if (document.visibilityState === 'hidden' || Math.abs(ytTime - currentTimeRef.current) > 1.0) {
+              currentTimeRef.current = ytTime;
+              playbackAnchorRef.current = { engineTime: ytTime, perfMs: performance.now() };
+              setCurrentTime(ytTime);
+            }
           }
           if (Number.isFinite(ytDur) && ytDur > 0) {
             dur = ytDur;
@@ -3888,6 +3970,9 @@ export default function App() {
           if (ytState === 0 || (dur > 10 && pos >= dur - 0.8 && ytState !== 3)) {
             const rMode = repeatModeRef.current;
             if (rMode === 'one') {
+              lastSeekAtMsRef.current = performance.now();
+              currentTimeRef.current = 0;
+              playbackAnchorRef.current = { engineTime: 0, perfMs: performance.now() };
               ytPlayerRef.current.seekTo(0, true);
               applyExactOutputVolume('stream');
               ytPlayerRef.current.playVideo();
@@ -3916,7 +4001,11 @@ export default function App() {
         if (Number.isFinite(audio.duration) && audio.duration > 0) {
           dur = audio.duration;
         }
-        setCurrentTime(pos);
+        if (document.visibilityState === 'hidden' || Math.abs(pos - currentTimeRef.current) > 1.0) {
+          currentTimeRef.current = pos;
+          playbackAnchorRef.current = { engineTime: pos, perfMs: performance.now() };
+          setCurrentTime(pos);
+        }
         if (audio.ended) {
           handleNextRef.current();
           return;
@@ -5147,6 +5236,11 @@ export default function App() {
         onEnded={() => {
           if (activeEngineRef.current !== 'audio') return;
           if (repeatModeRef.current === 'one' && audioRef.current) {
+            const nowMs = performance.now();
+            lastSeekAtMsRef.current = nowMs;
+            currentTimeRef.current = 0;
+            playbackAnchorRef.current = { engineTime: 0, perfMs: nowMs };
+            setCurrentTime(0);
             audioRef.current.currentTime = 0;
             applyExactOutputVolume('audio');
             audioRef.current.play().catch(() => {});
@@ -5188,13 +5282,25 @@ export default function App() {
             }
           }
         }}
+        onSeeked={() => {
+          if (activeEngineRef.current === 'audio' && audioRef.current) {
+            const nowMs = performance.now();
+            const t = audioRef.current.currentTime;
+            lastSeekAtMsRef.current = nowMs;
+            currentTimeRef.current = t;
+            playbackAnchorRef.current = { engineTime: t, perfMs: nowMs };
+            lastUiTimeCommitRef.current = nowMs;
+            setCurrentTime(t);
+          }
+        }}
         onTimeUpdate={() => {
           if (activeEngineRef.current === 'audio' && audioRef.current) {
             const t = audioRef.current.currentTime;
-            currentTimeRef.current = t;
             const nowMs = performance.now();
+            currentTimeRef.current = t;
+            playbackAnchorRef.current = { engineTime: t, perfMs: nowMs };
             const needsFineSync = lyricsDockOpenRef.current || nowPlayingModalOpenRef.current;
-            if (nowMs - lastUiTimeCommitRef.current >= (needsFineSync ? 120 : 480)) {
+            if (nowMs - lastUiTimeCommitRef.current >= (needsFineSync ? 110 : 480)) {
               lastUiTimeCommitRef.current = nowMs;
               setCurrentTime(t);
             }
@@ -7612,6 +7718,9 @@ export default function App() {
                 <SyncedLyricsPanel
                   track={currentTrack}
                   currentTime={currentTime}
+                  isPlaying={isPlaying}
+                  activeEngine={activeEngine}
+                  getPlaybackTimeSec={getPlaybackTimeSec}
                   expanded={lyricsExpanded}
                   karaokeMode={karaokeMode}
                   karaokeLoading={karaokeLoading}
@@ -7623,6 +7732,7 @@ export default function App() {
                   }}
                   onToggleKaraoke={handleToggleKaraoke}
                   onAdjustLyricOffset={handleAdjustLyricOffset}
+                  onResetLyricOffset={handleResetLyricOffset}
                   onSeek={handleSeek}
                 />
 
@@ -7907,6 +8017,7 @@ export default function App() {
         lyricsOpen={lyricsDockOpen}
         karaokeMode={karaokeMode}
         karaokeLoading={karaokeLoading}
+        activeEngine={activeEngine}
         onClose={() => setNowPlayingModalOpen(false)}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}

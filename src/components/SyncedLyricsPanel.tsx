@@ -1,10 +1,13 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EyeOff, Maximize2, Mic2, Minimize2 } from 'lucide-react';
 import { Track } from '../types';
 
 interface SyncedLyricsPanelProps {
   track: Track | null;
   currentTime: number;
+  isPlaying?: boolean;
+  activeEngine?: 'stream' | 'audio';
+  getPlaybackTimeSec?: () => number;
   expanded: boolean;
   karaokeMode: boolean;
   karaokeLoading?: boolean;
@@ -13,12 +16,16 @@ interface SyncedLyricsPanelProps {
   onHideLyrics: () => void;
   onToggleKaraoke: () => void;
   onAdjustLyricOffset: (deltaSec: number) => void;
+  onResetLyricOffset?: () => void;
   onSeek: (timeSec: number) => void;
 }
 
 export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
   track,
   currentTime,
+  isPlaying = false,
+  activeEngine = 'stream',
+  getPlaybackTimeSec,
   expanded,
   karaokeMode,
   karaokeLoading = false,
@@ -27,15 +34,64 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
   onHideLyrics,
   onToggleKaraoke,
   onAdjustLyricOffset,
+  onResetLyricOffset,
   onSeek,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const activeLineRef = useRef<HTMLButtonElement>(null);
+  const getPlaybackTimeRef = useRef(getPlaybackTimeSec);
+  getPlaybackTimeRef.current = getPlaybackTimeSec;
+
+  // High-precision local time (~30fps rAF) anchored to hardware playback clock without re-rendering App
+  const [liveTimeSec, setLiveTimeSec] = useState(currentTime);
+  const lastLiveCommitMsRef = useRef(0);
+  const prevTrackIdRef = useRef<string | undefined>(track?.id);
+
+  useEffect(() => {
+    if (prevTrackIdRef.current !== track?.id) {
+      prevTrackIdRef.current = track?.id;
+      setLiveTimeSec(currentTime);
+      return;
+    }
+    setLiveTimeSec((prev) => {
+      // Snap immediately when paused, or on real seeks/jumps (> 0.35s difference)
+      if (!isPlaying || Math.abs(currentTime - prev) > 0.35) {
+        return currentTime;
+      }
+      return Math.max(prev, currentTime);
+    });
+  }, [currentTime, isPlaying, track?.id]);
+
+  useEffect(() => {
+    if (!isPlaying || !track) return;
+    let rafId = 0;
+    const step = (now: number) => {
+      if (now - lastLiveCommitMsRef.current >= 32) {
+        lastLiveCommitMsRef.current = now;
+        const clockTime = getPlaybackTimeRef.current?.();
+        if (typeof clockTime === 'number' && Number.isFinite(clockTime) && clockTime >= 0) {
+          setLiveTimeSec((prev) => {
+            // Protect against micro-jitter backward glitches during continuous play, allow true seeks
+            if (Math.abs(clockTime - prev) > 0.4) return clockTime;
+            return clockTime >= prev ? clockTime : prev;
+          });
+        }
+      }
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isPlaying, track]);
 
   const lyrics = track?.lyrics ?? [];
 
-  // Compensate player IFrame decoder latency + human LRC tap delay (+0.65s base lead + user nudge)
-  const syncTime = Math.max(0, currentTime + 0.65 + lyricOffsetSec);
+  // Engine-accurate latency compensation:
+  // HTML5 <audio> clock is sample-accurate (~0.04s tiny eye-lead); IFrame stream API updates with ~0.14s decoder delay.
+  const engineCompensation = activeEngine === 'audio' ? 0.04 : 0.14;
+  const effectiveTime =
+    Math.abs(currentTime - liveTimeSec) > 0.35 ? currentTime : Math.max(currentTime, liveTimeSec);
+  const syncTime = Math.max(0, effectiveTime + engineCompensation + lyricOffsetSec);
+
   let activeIndex = -1;
   for (let i = 0; i < lyrics.length; i++) {
     if (syncTime >= lyrics[i].timeSec) {
@@ -45,27 +101,41 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
     }
   }
 
-  // Detect true instrumental interludes (>9s without a new lyric line)
+  // Respect both explicit endTimeSec (including LRC blank end markers) and next line start
   const currentLine = activeIndex >= 0 ? lyrics[activeIndex] : null;
   const nextLine = activeIndex >= 0 && activeIndex + 1 < lyrics.length ? lyrics[activeIndex + 1] : null;
-  const rawGap =
-    currentLine && nextLine
-      ? Math.max(0.5, nextLine.timeSec - currentLine.timeSec)
-      : currentLine?.endTimeSec
-      ? Math.max(0.5, currentLine.endTimeSec - currentLine.timeSec)
-      : 5.5;
+  const explicitEnd =
+    currentLine?.endTimeSec && currentLine.endTimeSec > currentLine.timeSec
+      ? currentLine.endTimeSec
+      : undefined;
+  const nextStart = nextLine ? nextLine.timeSec : undefined;
+  const lineEndSec =
+    explicitEnd !== undefined && nextStart !== undefined
+      ? Math.min(explicitEnd, nextStart)
+      : explicitEnd ?? nextStart ?? (currentLine ? currentLine.timeSec + 5.5 : 5.5);
+
+  const vocalDuration = currentLine ? Math.max(0.45, lineEndSec - currentLine.timeSec) : 5.5;
+  const fullInterLineGap =
+    currentLine && nextLine ? Math.max(0.45, nextLine.timeSec - currentLine.timeSec) : vocalDuration;
+  const hasExplicitSilenceMarker = Boolean(
+    explicitEnd !== undefined && nextStart !== undefined && explicitEnd < nextStart - 0.2
+  );
+
+  // Detect true instrumental interludes (>9s between verses or past explicit vocal end)
   const inInstrumentalGap = Boolean(
-    currentLine && rawGap > 9.0 && syncTime > currentLine.timeSec + 6.5
+    currentLine &&
+      fullInterLineGap > 9.0 &&
+      syncTime > Math.min(currentLine.timeSec + 6.5, hasExplicitSilenceMarker ? lineEndSec + 0.8 : currentLine.timeSec + 6.5)
   );
 
   // Track user manual scrolling interaction so auto-scroll doesn't fight the user
   const userInteractedRef = useRef(false);
+  const scrollTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const handleScroll = () => {
-      // If user scrolls manually, pause auto-scrolling temporarily
       userInteractedRef.current = true;
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
       scrollTimeoutRef.current = window.setTimeout(() => {
@@ -78,8 +148,6 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
     };
   }, []);
-
-  const scrollTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (activeLineRef.current && containerRef.current && !inInstrumentalGap && !userInteractedRef.current) {
@@ -116,11 +184,12 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
     );
   }
 
-  // Vocal delivery completes in ~76% of the inter-line gap before breath/pause into next stanza
+  // Phrase delivery timing aligned with vocal phrasing & explicit LRC end timestamps
   const lineStart = currentLine ? currentLine.timeSec : 0;
   const wordsCount = currentLine ? Math.max(1, currentLine.text.split(/\s+/).filter(Boolean).length) : 4;
-  const estimatedPhraseMax = Math.max(2.2, Math.min(6.4, wordsCount * 0.42 + 0.9));
-  const sungDuration = Math.max(0.75, Math.min(rawGap * 0.76, estimatedPhraseMax));
+  const sungDuration = hasExplicitSilenceMarker
+    ? Math.max(0.55, vocalDuration * 0.94)
+    : Math.max(0.55, Math.min(vocalDuration * 0.88, Math.max(2.6, wordsCount * 0.55 + 1.4)));
   const lineProgress =
     currentLine && !inInstrumentalGap
       ? Math.min(1, Math.max(0, (syncTime - lineStart) / sungDuration))
@@ -134,7 +203,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
           : 'border border-neutral-200 dark:border-neutral-800 rounded-2xl bg-neutral-50/60 dark:bg-[#15171E] flex flex-col overflow-hidden flex-1 min-h-0'
       }
     >
-      {/* Minimal Header: Title, Karaoke Toggle, Subtle Sync Nudge & Expand */}
+      {/* Minimal Header: Title, Karaoke Toggle, Fine Sync Nudge & Expand */}
       <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-neutral-200/80 dark:border-neutral-800">
         <div className="min-w-0">
           <p className="font-display text-sm font-bold text-neutral-900 dark:text-white truncate">
@@ -146,30 +215,35 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Sync fine-tune nudge */}
+          {/* Fine sync calibration (-0.2s / +0.2s + tap to reset) */}
           <div className="inline-flex items-center rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] text-[10px] font-mono-tabular">
             <button
               type="button"
-              onClick={() => onAdjustLyricOffset(-0.5)}
-              title="Mundurkan sorotan lirik 0.5 detik"
-              aria-label="Mundurkan sorotan lirik 0.5 detik"
+              onClick={() => onAdjustLyricOffset(-0.2)}
+              title="Mundurkan sorotan lirik 0.2 detik"
+              aria-label="Mundurkan sorotan lirik 0.2 detik"
               className="px-1.5 py-1 text-neutral-500 hover:text-[#FF5A00] transition-colors cursor-pointer"
             >
-              -0.5s
+              -0.2s
             </button>
             {lyricOffsetSec !== 0 && (
-              <span className="px-1 text-[#FF5A00] font-semibold">
+              <button
+                type="button"
+                onClick={onResetLyricOffset}
+                title="Ketuk untuk atur ulang offset ke 0s"
+                className="px-1 text-[#FF5A00] font-semibold hover:underline cursor-pointer"
+              >
                 {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}` : lyricOffsetSec.toFixed(1)}s
-              </span>
+              </button>
             )}
             <button
               type="button"
-              onClick={() => onAdjustLyricOffset(0.5)}
-              title="Majukan sorotan lirik 0.5 detik"
-              aria-label="Majukan sorotan lirik 0.5 detik"
+              onClick={() => onAdjustLyricOffset(0.2)}
+              title="Majukan sorotan lirik 0.2 detik"
+              aria-label="Majukan sorotan lirik 0.2 detik"
               className="px-1.5 py-1 text-neutral-500 hover:text-[#FF5A00] transition-colors cursor-pointer"
             >
-              +0.5s
+              +0.2s
             </button>
           </div>
 
@@ -251,7 +325,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
               );
             }
 
-            // Tempo-weighted word-by-word highlight on the active line
+            // Syllable/character-weighted word highlight on the active line
             const words = line.text.split(/\s+/).filter(Boolean);
             const wordWeights = words.map((w) => Math.max(2, w.replace(/[^a-zA-Z0-9]/g, '').length) + 1.0);
             const totalWeight = wordWeights.reduce((acc, w) => acc + w, 0) || 1;
@@ -271,7 +345,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = React.memo(({
                   const startFrac = runningWeight / totalWeight;
                   runningWeight += wordWeights[wIdx];
                   const endFrac = runningWeight / totalWeight;
-                  const triggerFrac = startFrac + (endFrac - startFrac) * 0.15;
+                  const triggerFrac = startFrac + (endFrac - startFrac) * 0.12;
                   const lit = lineProgress >= triggerFrac;
                   return (
                     <React.Fragment key={`${wIdx}-${word}`}>

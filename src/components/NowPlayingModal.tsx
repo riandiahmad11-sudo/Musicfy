@@ -46,6 +46,7 @@ interface NowPlayingModalProps {
   lyricsOpen: boolean;
   karaokeMode: boolean;
   karaokeLoading?: boolean;
+  activeEngine?: 'stream' | 'audio';
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -89,6 +90,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(({
   lyricsOpen,
   karaokeMode,
   karaokeLoading = false,
+  activeEngine = 'stream',
   onClose,
   onTogglePlay,
   onPrev,
@@ -122,7 +124,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(({
   const lyrics = track.lyrics ?? [];
   let currentLyricText: string | null = null;
   if (lyrics.length > 0) {
-    const syncTime = currentTime + 0.65;
+    const syncTime = currentTime + (activeEngine === 'audio' ? 0.04 : 0.14);
     for (let i = 0; i < lyrics.length; i++) {
       if (syncTime >= lyrics[i].timeSec) {
         currentLyricText = lyrics[i].text;

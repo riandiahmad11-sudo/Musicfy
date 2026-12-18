@@ -19,11 +19,13 @@ function parseLrcPayload(
     const rawEntries: Array<{ timeSec: number; text: string }> = [];
     const metadataLinePattern =
       /^(composer|lyricist|lyrics\s*by|produced\s*by|written\s*by|arranger|music\s*by|title|artist|album)\s*[:：]/i;
+    const timestampRegex = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
     for (const raw of chosen.syncedLyrics.split('\n')) {
-      const m = raw.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
-      if (m) {
+      const matches = Array.from(raw.matchAll(timestampRegex));
+      if (matches.length === 0) continue;
+      const cleanText = raw.replace(timestampRegex, '').trim();
+      for (const m of matches) {
         const timeSec = Number((Number(m[1]) * 60 + Number(m[2])).toFixed(2));
-        const cleanText = m[3].trim();
         if (
           timeSec <= 3.0 &&
           (metadataLinePattern.test(cleanText) ||
@@ -34,6 +36,8 @@ function parseLrcPayload(
         rawEntries.push({ timeSec, text: cleanText });
       }
     }
+
+    rawEntries.sort((a, b) => a.timeSec - b.timeSec);
 
     const lines: LyricLine[] = [];
     for (let i = 0; i < rawEntries.length; i++) {
@@ -96,14 +100,21 @@ async function fetchDirectLrcLib(
     }
   };
 
-  let candidates = await queryUrl(
-    `https://lrclib.net/api/search?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}`
-  );
-  if (candidates.length === 0) {
-    candidates = await queryUrl(
+  const [exactCandidates, queryCandidates] = await Promise.all([
+    queryUrl(
+      `https://lrclib.net/api/search?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}`
+    ),
+    queryUrl(
       `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`)}`
-    );
+    ),
+  ]);
+  const exactIdSet = new Set(exactCandidates.map((c) => c.id));
+  const mergedMap = new Map<string, LrcLibItem>();
+  for (const item of [...exactCandidates, ...queryCandidates]) {
+    const key = item.id ? String(item.id) : `${item.trackName || ''}-${item.artistName || ''}-${item.duration || 0}`;
+    if (!mergedMap.has(key)) mergedMap.set(key, item);
   }
+  const candidates = Array.from(mergedMap.values());
   if (candidates.length === 0) return null;
 
   const syncedCandidates = candidates.filter((c) => Boolean(c.syncedLyrics));
@@ -113,11 +124,17 @@ async function fetchDirectLrcLib(
       const lrc = item.syncedLyrics || '';
       const linesCount = lrc.split('\n').filter((l) => /^\[\d+:\d+/.test(l)).length;
       const hasCentiseconds = /\[\d+:\d+\.\d{2}\]/.test(lrc) ? 12 : 0;
-      const durPenalty =
-        targetDuration > 0 && item.duration
-          ? Math.abs(item.duration - targetDuration) * 3.2
-          : 0;
-      return Math.min(40, linesCount) + hasCentiseconds - durPenalty;
+      const exactBoost = item.id && exactIdSet.has(item.id) ? 8 : 0;
+      let durationScore = 0;
+      if (targetDuration > 0) {
+        if (typeof item.duration === 'number' && item.duration > 0) {
+          const diff = Math.abs(item.duration - targetDuration);
+          durationScore = diff <= 3 ? 25 - diff * 2 : -(diff * 4.5);
+        } else {
+          durationScore = -15;
+        }
+      }
+      return Math.min(40, linesCount) + hasCentiseconds + exactBoost + durationScore;
     };
     chosen = [...syncedCandidates].sort((a, b) => scoreLrcCandidate(b) - scoreLrcCandidate(a))[0];
   } else {
