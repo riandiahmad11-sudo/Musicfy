@@ -57,6 +57,7 @@ interface AccountProfileModalProps {
   offlineCount: number;
   saving?: boolean;
   appVersion?: string;
+  appBuildId?: string;
   checkingUpdate?: boolean;
   pendingUpdate?: PendingAppUpdate | null;
   applyingUpdate?: boolean;
@@ -87,6 +88,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = React.mem
   offlineCount,
   saving = false,
   appVersion,
+  appBuildId,
   checkingUpdate = false,
   pendingUpdate = null,
   applyingUpdate = false,
@@ -367,6 +369,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = React.mem
                     <div>
                       <span className="text-xs text-neutral-500 dark:text-neutral-400 font-mono-tabular">
                         Versi Aplikasi: v{appVersion}
+                        {appBuildId && appBuildId !== appVersion ? ` (${appBuildId})` : ''}
                       </span>
                       <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">
                         Sudah versi terbaru

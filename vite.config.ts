@@ -8,18 +8,21 @@ import {VitePWA} from 'vite-plugin-pwa';
 const ROOT_DIR = import.meta.dirname;
 
 function readAppPackageMeta(): {version: string; releaseNotes: string} {
+  const envTag = (process.env.VITE_APP_VERSION || process.env.RELEASE_TAG || '')
+    .trim()
+    .replace(/^v/i, '');
   try {
     const pkgRaw = fs.readFileSync(path.resolve(ROOT_DIR, 'package.json'), 'utf-8');
     const pkg = JSON.parse(pkgRaw) as {version?: string; releaseNotes?: string};
     return {
-      version: (pkg.version || '1.0.0').trim(),
+      version: envTag || (pkg.version || '1.3.0').trim().replace(/^v/i, ''),
       releaseNotes:
         (pkg.releaseNotes || '').trim() ||
-        'Pembaruan stabilitas pemutar penuh, dukungan aplikasi Android & iOS, serta peningkatan performa.',
+        'Pembaruan stabilitas pemutar penuh, video clip, dukungan aplikasi Android & iOS, serta peningkatan performa.',
     };
   } catch {
     return {
-      version: '1.0.0',
+      version: envTag || '1.3.0',
       releaseNotes: 'Pembaruan terbaru aplikasi Musicfy.',
     };
   }

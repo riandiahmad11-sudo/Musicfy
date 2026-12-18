@@ -1,10 +1,11 @@
-import { Album, Track } from '../types';
+import { Album, PodcastEpisode, PodcastShow, Track } from '../types';
 import {
   cloakArtworkUrl,
   cloakAudioUrl,
   decodeMediaRef,
   encodeMediaRef,
   encodeOpaqueToken,
+  decodeOpaqueToken,
   hasBackendApiProxy,
   hashShortId,
   isValidMediaId,
@@ -21,6 +22,19 @@ export interface ResolveFullTrackResponse {
   candidates: ResolvedMediaCandidate[];
 }
 
+export interface DirectAudioStreamResult {
+  url: string;
+  mimeType?: string;
+  durationSec?: number;
+}
+
+export interface VideoClipResolvedCandidate {
+  ref: string;
+  title: string;
+  author: string;
+  durationSec: number;
+}
+
 export interface ClientMatchedArtist {
   artistRef?: string;
   artistName: string;
@@ -28,13 +42,34 @@ export interface ClientMatchedArtist {
   artworkUrl?: string;
 }
 
+export interface ClientSearchSuggestion {
+  id: string;
+  type: 'artist' | 'song';
+  label: string;
+  subtitle: string;
+  query: string;
+  artistName: string;
+  artistRef?: string;
+  genre?: string;
+  artworkUrl?: string;
+  durationSec?: number;
+}
+
 const fullResolveCache = new Map<string, ResolveFullTrackResponse>();
+const directAudioStreamCache = new Map<string, { data: DirectAudioStreamResult; expiresAt: number }>();
+const videoClipClientCache = new Map<string, VideoClipResolvedCandidate[]>();
+
 const pendingNativeResolves = new Map<
   string,
   (items: Array<{ videoId: string; durationSec?: number; title?: string; author?: string }>) => void
 >();
+const pendingNativeAudioStreams = new Map<
+  string,
+  (res: DirectAudioStreamResult | null) => void
+>();
 
 let nativeResolveListenerAttached = false;
+let nativeAudioStreamListenerAttached = false;
 
 function ensureNativeResolveListener(): void {
   if (nativeResolveListenerAttached || typeof window === 'undefined') return;
@@ -51,6 +86,35 @@ function ensureNativeResolveListener(): void {
     if (resolver) {
       pendingNativeResolves.delete(detail.requestId);
       resolver(Array.isArray(detail.items) ? detail.items : []);
+    }
+  });
+}
+
+function ensureNativeAudioStreamListener(): void {
+  if (nativeAudioStreamListenerAttached || typeof window === 'undefined') return;
+  nativeAudioStreamListenerAttached = true;
+  window.addEventListener('musicfy-native-audio-stream', (event: Event) => {
+    const detail = (
+      event as CustomEvent<{
+        requestId?: string;
+        url?: string;
+        mimeType?: string;
+        durationSec?: number;
+      }>
+    ).detail;
+    if (!detail?.requestId) return;
+    const resolver = pendingNativeAudioStreams.get(detail.requestId);
+    if (resolver) {
+      pendingNativeAudioStreams.delete(detail.requestId);
+      if (detail.url && detail.url.startsWith('http')) {
+        resolver({
+          url: detail.url,
+          mimeType: detail.mimeType || undefined,
+          durationSec: detail.durationSec && detail.durationSec > 0 ? detail.durationSec : undefined,
+        });
+      } else {
+        resolver(null);
+      }
     }
   });
 }
@@ -127,10 +191,11 @@ async function resolveViaNativeAndroidBridge(
   query: string,
   skipRawIds: string[],
   targetDurationSec?: number,
-  preferAlt = false
-): Promise<Array<{ videoId: string; durationSec?: number }>> {
+  preferAlt = false,
+  rawQuery = false
+): Promise<Array<{ videoId: string; durationSec?: number; title?: string; author?: string }>> {
   const bridge = typeof window !== 'undefined' ? window.MusicfyNativeBg : undefined;
-  if (!bridge?.resolveMediaAsync) return [];
+  if (!bridge?.resolveMediaAsync && !bridge?.resolveMediaAsyncEx) return [];
 
   ensureNativeResolveListener();
   const requestId = `res_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -139,7 +204,7 @@ async function resolveViaNativeAndroidBridge(
     const timer = window.setTimeout(() => {
       pendingNativeResolves.delete(requestId);
       resolve([]);
-    }, 9000);
+    }, 6500);
 
     pendingNativeResolves.set(requestId, (items) => {
       window.clearTimeout(timer);
@@ -147,13 +212,24 @@ async function resolveViaNativeAndroidBridge(
     });
 
     try {
-      bridge.resolveMediaAsync!(
-        requestId,
-        query,
-        skipRawIds.join(','),
-        Math.round(targetDurationSec || 0),
-        preferAlt
-      );
+      if (bridge.resolveMediaAsyncEx) {
+        bridge.resolveMediaAsyncEx(
+          requestId,
+          query,
+          skipRawIds.join(','),
+          Math.round(targetDurationSec || 0),
+          preferAlt,
+          rawQuery
+        );
+      } else {
+        bridge.resolveMediaAsync!(
+          requestId,
+          query,
+          skipRawIds.join(','),
+          Math.round(targetDurationSec || 0),
+          preferAlt
+        );
+      }
     } catch {
       window.clearTimeout(timer);
       pendingNativeResolves.delete(requestId);
@@ -166,9 +242,10 @@ async function resolveViaPublicCorsEndpoints(
   query: string,
   skipSet: Set<string>,
   targetDurationSec?: number,
-  preferAlt = false
-): Promise<Array<{ videoId: string; durationSec?: number }>> {
-  const searchQuery = preferAlt ? `${query} lyric` : `${query} official audio`;
+  preferAlt = false,
+  rawQuery = false
+): Promise<Array<{ videoId: string; durationSec?: number; title?: string; author?: string }>> {
+  const searchQuery = rawQuery ? query : preferAlt ? `${query} lyric` : `${query} official audio`;
   const endpoints = [
     {
       url: `https://pipedapi.kavin.rocks/search?q=${encodeURIComponent(searchQuery)}&filter=videos`,
@@ -182,60 +259,163 @@ async function resolveViaPublicCorsEndpoints(
       url: `https://inv.nadeko.net/api/v1/search?q=${encodeURIComponent(searchQuery)}&type=video`,
       kind: 'invidious' as const,
     },
+    {
+      url: `https://invidious.nerdvpn.de/api/v1/search?q=${encodeURIComponent(searchQuery)}&type=video`,
+      kind: 'invidious' as const,
+    },
   ];
 
-  for (const ep of endpoints) {
-    try {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 3800);
-      const res = await fetch(ep.url, { signal: controller.signal });
-      window.clearTimeout(timer);
-      if (!res.ok) continue;
-      const json = await res.json();
+  const minDur = rawQuery ? 45 : 75;
+  const maxDur = rawQuery ? 900 : 660;
 
-      const rawList: Array<{ videoId: string; title: string; author: string; durationSec: number }> = [];
-      if (ep.kind === 'piped' && Array.isArray((json as { items?: unknown[] })?.items)) {
-        for (const item of (json as { items: Array<Record<string, unknown>> }).items) {
-          const vid = extractVideoIdFromUrlOrId(String(item.url || ''));
-          const dur = Number(item.duration || 0);
-          if (!vid || skipSet.has(vid) || dur < 75 || dur > 660) continue;
-          rawList.push({
-            videoId: vid,
-            title: String(item.title || ''),
-            author: String(item.uploaderName || 'Musisi'),
-            durationSec: dur,
-          });
-        }
-      } else if (ep.kind === 'invidious' && Array.isArray(json)) {
-        for (const item of json as Array<Record<string, unknown>>) {
-          const vid = extractVideoIdFromUrlOrId(String(item.videoId || ''));
-          const dur = Number(item.lengthSeconds || 0);
-          if (!vid || skipSet.has(vid) || dur < 75 || dur > 660) continue;
-          rawList.push({
-            videoId: vid,
-            title: String(item.title || ''),
-            author: String(item.author || 'Musisi'),
-            durationSec: dur,
-          });
-        }
-      }
+  try {
+    const firstValid = await Promise.any(
+      endpoints.map(async (ep) => {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 3200);
+        try {
+          const res = await fetch(ep.url, { signal: controller.signal });
+          if (!res.ok) throw new Error('HTTP error');
+          const json = await res.json();
 
-      if (rawList.length > 0) {
-        return rawList
-          .map((c) => ({
-            ...c,
-            score: scoreMediaCandidate(c.title, c.author, c.durationSec, targetDurationSec, preferAlt),
-          }))
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 8)
-          .map((c) => ({ videoId: c.videoId, durationSec: c.durationSec }));
+          const rawList: Array<{ videoId: string; title: string; author: string; durationSec: number }> = [];
+          if (ep.kind === 'piped' && Array.isArray((json as { items?: unknown[] })?.items)) {
+            for (const item of (json as { items: Array<Record<string, unknown>> }).items) {
+              const vid = extractVideoIdFromUrlOrId(String(item.url || ''));
+              const dur = Number(item.duration || 0);
+              if (!vid || skipSet.has(vid) || dur < minDur || dur > maxDur) continue;
+              rawList.push({
+                videoId: vid,
+                title: String(item.title || ''),
+                author: String(item.uploaderName || 'Musisi'),
+                durationSec: dur,
+              });
+            }
+          } else if (ep.kind === 'invidious' && Array.isArray(json)) {
+            for (const item of json as Array<Record<string, unknown>>) {
+              const vid = extractVideoIdFromUrlOrId(String(item.videoId || ''));
+              const dur = Number(item.lengthSeconds || 0);
+              if (!vid || skipSet.has(vid) || dur < minDur || dur > maxDur) continue;
+              rawList.push({
+                videoId: vid,
+                title: String(item.title || ''),
+                author: String(item.author || 'Musisi'),
+                durationSec: dur,
+              });
+            }
+          }
+
+          if (rawList.length === 0) throw new Error('No candidates');
+          return rawList;
+        } finally {
+          window.clearTimeout(timer);
+        }
+      })
+    );
+
+    return firstValid
+      .map((c) => ({
+        ...c,
+        score: scoreMediaCandidate(c.title, c.author, c.durationSec, targetDurationSec, preferAlt),
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 10)
+      .map((c) => ({ videoId: c.videoId, durationSec: c.durationSec, title: c.title, author: c.author }));
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveDirectAudioStreamClient(videoIdOrRef: string): Promise<DirectAudioStreamResult | null> {
+  const videoId = decodeMediaRef(videoIdOrRef) || (isValidMediaId(videoIdOrRef) ? videoIdOrRef : null);
+  if (!videoId) return null;
+
+  const cached = directAudioStreamCache.get(videoId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const bridge = typeof window !== 'undefined' ? window.MusicfyNativeBg : undefined;
+  if (bridge?.resolveAudioStreamAsync) {
+    ensureNativeAudioStreamListener();
+    const requestId = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const nativeRes = await new Promise<DirectAudioStreamResult | null>((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingNativeAudioStreams.delete(requestId);
+        resolve(null);
+      }, 4800);
+
+      pendingNativeAudioStreams.set(requestId, (result) => {
+        window.clearTimeout(timer);
+        resolve(result);
+      });
+
+      try {
+        bridge.resolveAudioStreamAsync!(requestId, videoId);
+      } catch {
+        window.clearTimeout(timer);
+        pendingNativeAudioStreams.delete(requestId);
+        resolve(null);
       }
-    } catch {
-      // try next public mirror
+    });
+
+    if (nativeRes?.url) {
+      directAudioStreamCache.set(videoId, {
+        data: nativeRes,
+        expiresAt: Date.now() + 90 * 60 * 1000,
+      });
+      return nativeRes;
     }
   }
 
-  return [];
+  // Fallback to public Piped streams API (for client environments without backend proxy)
+  const pipedHosts = ['https://pipedapi.kavin.rocks', 'https://api.piped.yt'];
+  try {
+    const res = await Promise.any(
+      pipedHosts.map(async (host) => {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 3200);
+        try {
+          const r = await fetch(`${host}/streams/${encodeURIComponent(videoId)}`, {
+            signal: controller.signal,
+          });
+          if (!r.ok) throw new Error('HTTP error');
+          const data = (await r.json()) as {
+            duration?: number;
+            audioStreams?: Array<{ url?: string; mimeType?: string; bitrate?: number }>;
+          };
+          const streams = Array.isArray(data.audioStreams) ? data.audioStreams : [];
+          const best = [...streams]
+            .filter((s) => s.url && s.url.startsWith('http'))
+            .sort((a, b) => {
+              const aMp4 = (a.mimeType || '').includes('mp4') ? 1 : 0;
+              const bMp4 = (b.mimeType || '').includes('mp4') ? 1 : 0;
+              if (aMp4 !== bMp4) return bMp4 - aMp4;
+              return (b.bitrate || 0) - (a.bitrate || 0);
+            })[0];
+          if (!best?.url) throw new Error('No audio stream');
+          return {
+            url: best.url,
+            mimeType: best.mimeType,
+            durationSec: data.duration && data.duration > 0 ? Math.round(data.duration) : undefined,
+          };
+        } finally {
+          window.clearTimeout(timer);
+        }
+      })
+    );
+    if (res?.url) {
+      directAudioStreamCache.set(videoId, {
+        data: res,
+        expiresAt: Date.now() + 60 * 60 * 1000,
+      });
+      return res;
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
 }
 
 export async function resolveFullTrackCandidates(
@@ -267,10 +447,13 @@ export async function resolveFullTrackCandidates(
   // 1. Server backend proxy when running in AI Studio / Express full-stack mode
   if (hasBackendApiProxy()) {
     try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 7500);
       const url = getApiEndpointUrl(
         `/api/dsp/resolve?q=${encodeURIComponent(clean)}&duration=${targetDuration || 0}${preferAlt ? '&alt=1' : ''}${skipParam}`
       );
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: controller.signal });
+      window.clearTimeout(timer);
       if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
         const data = (await res.json()) as Partial<ResolveFullTrackResponse>;
         const candidates = Array.isArray(data.candidates) ? data.candidates.filter((c) => c?.ref && decodeMediaRef(c.ref)) : [];
@@ -290,15 +473,15 @@ export async function resolveFullTrackCandidates(
     }
   }
 
-  // 2. Native Android APK direct Java resolver + CORS public mirrors fallback
+  // 2. Native Android APK direct Java InnerTube resolver + parallel CORS public mirrors fallback
   const skipRawIds = skipTokens
     .map((tok) => decodeMediaRef(tok) || tok)
     .filter((id): id is string => Boolean(id));
   const skipRawSet = new Set(skipRawIds);
 
-  let rawMatches = await resolveViaNativeAndroidBridge(clean, skipRawIds, targetDuration, preferAlt);
+  let rawMatches = await resolveViaNativeAndroidBridge(clean, skipRawIds, targetDuration, preferAlt, false);
   if (rawMatches.length === 0) {
-    rawMatches = await resolveViaPublicCorsEndpoints(clean, skipRawSet, targetDuration, preferAlt);
+    rawMatches = await resolveViaPublicCorsEndpoints(clean, skipRawSet, targetDuration, preferAlt, false);
   }
 
   const candidates: ResolvedMediaCandidate[] = rawMatches
@@ -319,6 +502,161 @@ export async function resolveFullTrackCandidates(
     fullResolveCache.set(cacheKey, payload);
   }
   return payload;
+}
+
+export async function resolveVideoClipClient(params: {
+  title: string;
+  artist: string;
+  durationSec?: number;
+  skipRefs?: Iterable<string>;
+}): Promise<VideoClipResolvedCandidate[]> {
+  const title = params.title.trim();
+  const artist = params.artist.trim();
+  const targetDuration = Math.round(params.durationSec || 0);
+  const skipTokens = Array.from(params.skipRefs ?? []).filter(Boolean);
+  const skipRawSet = new Set(
+    skipTokens.map((tok) => decodeMediaRef(tok) || tok).filter((id): id is string => Boolean(id))
+  );
+
+  const cacheKey = `${artist.toLowerCase()}::${title.toLowerCase()}::${targetDuration}`;
+  if (skipTokens.length === 0) {
+    const cached = videoClipClientCache.get(cacheKey);
+    if (cached && cached.length > 0) {
+      return cached;
+    }
+  }
+
+  // 1. Express backend proxy if available
+  if (hasBackendApiProxy()) {
+    try {
+      const qs = new URLSearchParams({
+        q: `${artist} ${title}`,
+        title,
+        artist,
+        duration: String(targetDuration),
+      });
+      if (skipTokens.length > 0) qs.set('skip', skipTokens.join(','));
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 7500);
+      const res = await fetch(getApiEndpointUrl(`/api/dsp/video-clip?${qs.toString()}`), {
+        signal: controller.signal,
+      });
+      window.clearTimeout(timer);
+      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+        const data = (await res.json()) as {
+          mediaRef?: string | null;
+          title?: string | null;
+          author?: string | null;
+          durationSec?: number | null;
+          candidates?: VideoClipResolvedCandidate[];
+        };
+        const list: VideoClipResolvedCandidate[] = [];
+        if (Array.isArray(data.candidates)) {
+          for (const c of data.candidates) {
+            if (c?.ref && !skipTokens.includes(c.ref)) list.push(c);
+          }
+        }
+        if (list.length === 0 && data.mediaRef && !skipTokens.includes(data.mediaRef)) {
+          list.push({
+            ref: data.mediaRef,
+            title: data.title || title,
+            author: data.author || artist,
+            durationSec: data.durationSec || targetDuration || 210,
+          });
+        }
+        if (list.length > 0) {
+          if (skipTokens.length === 0) videoClipClientCache.set(cacheKey, list);
+          return list;
+        }
+      }
+    } catch {
+      // fall through to native / CORS resolution
+    }
+  }
+
+  // 2. Native Android Java InnerTube OR Parallel CORS Search
+  const cleanTitle = title.replace(/\s*[([].*?[\])]\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  const baseQuery = `${artist} ${cleanTitle}`.trim();
+  const skipCsvList = Array.from(skipRawSet);
+
+  let rawMatches = await resolveViaNativeAndroidBridge(
+    `${baseQuery} official music video`,
+    skipCsvList,
+    targetDuration,
+    false,
+    true
+  );
+  if (rawMatches.length === 0) {
+    rawMatches = await resolveViaNativeAndroidBridge(
+      `${baseQuery} official video`,
+      skipCsvList,
+      targetDuration,
+      false,
+      true
+    );
+  }
+  if (rawMatches.length === 0) {
+    rawMatches = await resolveViaPublicCorsEndpoints(
+      `${baseQuery} official music video`,
+      skipRawSet,
+      targetDuration,
+      false,
+      true
+    );
+  }
+
+  const cleanTitleLower = cleanTitle.toLowerCase();
+  const titleWords = cleanTitleLower.split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+
+  const scored = rawMatches
+    .filter((m) => !skipRawSet.has(m.videoId))
+    .map((m) => {
+      const mTitle = (m.title || title).trim();
+      const mAuthor = (m.author || artist).trim();
+      const lower = mTitle.toLowerCase();
+      const authorLower = mAuthor.toLowerCase();
+      let score = 0;
+
+      if (authorLower.endsWith('- topic')) score -= 90;
+      if (/\b(official\s*music\s*video|official\s*mv|official\s*video\s*clip)\b/.test(lower)) score += 70;
+      else if (/\bofficial\s*video\b|\bmusic\s*video\b|\bmv\b/.test(lower)) score += 45;
+      else if (/\bofficial\b/.test(lower)) score += 20;
+
+      if (/\b(karaoke|instrumental|minus one|cover|lyric|lirik|reaction|tutorial|8d|slowed|reverb|sped up)\b/.test(lower)) {
+        if (!/\b(karaoke|instrumental|cover|remix)\b/.test(cleanTitleLower)) {
+          score -= 55;
+        }
+      }
+
+      if (/\bvevo\b|\bofficial\b/i.test(authorLower)) score += 20;
+
+      for (const w of titleWords) {
+        if (lower.includes(w)) score += 12;
+      }
+
+      if (targetDuration > 0 && m.durationSec && m.durationSec > 0) {
+        const diff = Math.abs(m.durationSec - targetDuration);
+        if (diff > 180) score -= 30;
+        else score -= diff * 0.4;
+      }
+
+      return {
+        ref: encodeMediaRef(m.videoId),
+        title: mTitle,
+        author: mAuthor,
+        durationSec: m.durationSec || targetDuration || 210,
+        _score: score,
+      };
+    })
+    .filter((c) => Boolean(c.ref) && c._score > -20)
+    .sort((a, b) => b._score - a._score)
+    .slice(0, 6)
+    .map(({ _score: _s, ...rest }) => rest);
+
+  if (skipTokens.length === 0 && scored.length > 0) {
+    videoClipClientCache.set(cacheKey, scored);
+  }
+  return scored;
 }
 
 export async function resolveKaraokeTrackRef(
@@ -399,6 +737,78 @@ function mapItunesRowToTrack(row: ItunesSongRow): Track | null {
     releaseYear: row.releaseDate ? Number(row.releaseDate.slice(0, 4)) || 2024 : 2024,
     lyrics: [],
   };
+}
+
+export async function suggestMusicClient(
+  query: string,
+  signal?: AbortSignal
+): Promise<ClientSearchSuggestion[]> {
+  const clean = query.trim();
+  if (clean.length < 2) return [];
+
+  if (hasBackendApiProxy()) {
+    try {
+      const res = await fetch(getApiEndpointUrl(`/api/dsp/suggest?q=${encodeURIComponent(clean)}&country=ID`), {
+        signal,
+      });
+      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+        const data = (await res.json()) as { suggestions?: ClientSearchSuggestion[] };
+        if (Array.isArray(data.suggestions)) return data.suggestions;
+      }
+    } catch {
+      if (signal?.aborted) return [];
+    }
+  }
+
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(clean)}&country=ID&entity=song&limit=10`,
+      { signal }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { results?: ItunesSongRow[] };
+    const out: ClientSearchSuggestion[] = [];
+    const seenArtists = new Set<string>();
+    const seenSongs = new Set<string>();
+
+    for (const row of data.results ?? []) {
+      if (!row.trackName || !row.artistName) continue;
+      const artUrl = cloakArtworkUrl(row.artworkUrl100?.replace('100x100', '300x300'));
+      const aKey = row.artistName.toLowerCase();
+      if (!seenArtists.has(aKey) && out.filter((s) => s.type === 'artist').length < 3) {
+        seenArtists.add(aKey);
+        out.push({
+          id: `sg_art_${row.artistId || aKey}`,
+          type: 'artist',
+          label: row.artistName,
+          subtitle: `Artis · ${row.primaryGenreName || 'Musik'}`,
+          query: row.artistName,
+          artistName: row.artistName,
+          artistRef: row.artistId ? encodeOpaqueToken(String(row.artistId), 0x73) : undefined,
+          genre: row.primaryGenreName,
+          artworkUrl: artUrl,
+        });
+      }
+      const sKey = `${row.trackName.toLowerCase()}::${aKey}`;
+      if (!seenSongs.has(sKey) && out.length < 8) {
+        seenSongs.add(sKey);
+        out.push({
+          id: `sg_trk_${row.trackId || out.length}`,
+          type: 'song',
+          label: row.trackName,
+          subtitle: `${row.artistName} · ${row.collectionName || 'Single'}`,
+          query: `${row.trackName} ${row.artistName}`,
+          artistName: row.artistName,
+          genre: row.primaryGenreName,
+          artworkUrl: artUrl,
+          durationSec: row.trackTimeMillis ? Math.round(row.trackTimeMillis / 1000) : undefined,
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 export async function searchMusicCatalogClient(
@@ -578,4 +988,166 @@ export async function fetchDailyViralChartClient(
   } catch {
     return null;
   }
+}
+
+interface ItunesPodcastRow {
+  collectionId?: number;
+  collectionName?: string;
+  artistName?: string;
+  primaryGenreName?: string;
+  artworkUrl600?: string;
+  artworkUrl100?: string;
+  feedUrl?: string;
+  trackCount?: number;
+}
+
+interface ItunesPodcastEpRow {
+  trackId?: number;
+  collectionId?: number;
+  trackName?: string;
+  collectionName?: string;
+  artistName?: string;
+  primaryGenreName?: string;
+  description?: string;
+  shortDescription?: string;
+  episodeUrl?: string;
+  releaseDate?: string;
+  trackTimeMillis?: number;
+  artworkUrl600?: string;
+  artworkUrl160?: string;
+}
+
+function mapItunesPodcastShow(row: ItunesPodcastRow): PodcastShow | null {
+  if (!row.collectionId || !row.collectionName) return null;
+  const rawArt = row.artworkUrl600 || row.artworkUrl100?.replace('100x100', '600x600');
+  return {
+    id: `pod_${row.collectionId}`,
+    podcastRef: encodeOpaqueToken(String(row.collectionId), 0x73),
+    feedRef: row.feedUrl ? encodeOpaqueToken(row.feedUrl, 0x55) : undefined,
+    title: row.collectionName,
+    publisher: row.artistName || 'Kreator Podcast',
+    genre: row.primaryGenreName || 'Podcast',
+    coverUrl: cloakArtworkUrl(rawArt) || '/assets/aistudio/cover_viral.png',
+    episodeCount: row.trackCount,
+  };
+}
+
+export async function fetchFeaturedPodcastsClient(category?: string): Promise<PodcastShow[]> {
+  if (hasBackendApiProxy()) {
+    const catParam = category ? `&category=${encodeURIComponent(category)}` : '';
+    const res = await fetch(getApiEndpointUrl(`/api/podcast/featured?country=ID${catParam}`));
+    if (!res.ok) return [];
+    const data = (await res.json()) as { podcasts?: PodcastShow[] };
+    return Array.isArray(data.podcasts) ? data.podcasts : [];
+  }
+
+  const q = category && category !== 'Semua' ? `podcast indonesia ${category}` : 'podcast indonesia';
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&country=ID&entity=podcast&limit=20`
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { results?: ItunesPodcastRow[] };
+    return (data.results ?? []).map(mapItunesPodcastShow).filter((p): p is PodcastShow => Boolean(p));
+  } catch {
+    return [];
+  }
+}
+
+export async function searchPodcastsClient(query: string): Promise<{
+  podcasts: PodcastShow[];
+  episodes: PodcastEpisode[];
+}> {
+  const clean = query.trim();
+  if (!clean) return { podcasts: [], episodes: [] };
+
+  if (hasBackendApiProxy()) {
+    const res = await fetch(getApiEndpointUrl(`/api/podcast/search?q=${encodeURIComponent(clean)}&country=ID`));
+    if (!res.ok) throw new Error('Gagal mencari podcast.');
+    const data = (await res.json()) as { podcasts?: PodcastShow[]; episodes?: PodcastEpisode[] };
+    return {
+      podcasts: Array.isArray(data.podcasts) ? data.podcasts : [],
+      episodes: Array.isArray(data.episodes) ? data.episodes : [],
+    };
+  }
+
+  const [showRes, epRes] = await Promise.all([
+    fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(clean)}&country=ID&entity=podcast&limit=18`),
+    fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(clean)}&country=ID&entity=podcastEpisode&limit=18`).catch(() => null),
+  ]);
+  if (!showRes.ok) throw new Error('Gagal mencari podcast.');
+  const showJson = (await showRes.json()) as { results?: ItunesPodcastRow[] };
+  const podcasts = (showJson.results ?? [])
+    .map(mapItunesPodcastShow)
+    .filter((p): p is PodcastShow => Boolean(p));
+
+  const episodes: PodcastEpisode[] = [];
+  if (epRes?.ok) {
+    const epJson = (await epRes.json()) as { results?: ItunesPodcastEpRow[] };
+    for (const row of epJson.results ?? []) {
+      if (!row.trackName || !row.episodeUrl) continue;
+      episodes.push({
+        id: `ep_${row.trackId ?? episodes.length}`,
+        podcastId: `pod_${row.collectionId ?? row.trackId ?? episodes.length}`,
+        title: row.trackName,
+        podcastTitle: row.collectionName || 'Podcast',
+        publisher: row.artistName || 'Kreator Podcast',
+        genre: row.primaryGenreName || 'Podcast',
+        description: row.shortDescription || row.description || '',
+        durationSec: row.trackTimeMillis ? Math.max(60, Math.round(row.trackTimeMillis / 1000)) : 1200,
+        releaseDate: row.releaseDate ? row.releaseDate.slice(0, 10) : '',
+        streamUrl: cloakAudioUrl(row.episodeUrl) || row.episodeUrl,
+        coverUrl: cloakArtworkUrl(row.artworkUrl600 || row.artworkUrl160) || '/assets/aistudio/cover_viral.png',
+      });
+    }
+  }
+  return { podcasts, episodes };
+}
+
+export async function fetchPodcastEpisodesClient(show: PodcastShow): Promise<{
+  show?: PodcastShow;
+  episodes: PodcastEpisode[];
+}> {
+  if (hasBackendApiProxy()) {
+    const params = new URLSearchParams({
+      podcastRef: show.podcastRef,
+      title: show.title,
+      publisher: show.publisher,
+    });
+    if (show.feedRef) params.set('feedRef', show.feedRef);
+    const res = await fetch(getApiEndpointUrl(`/api/podcast/episodes?${params.toString()}`));
+    if (!res.ok) throw new Error('Gagal memuat daftar episode podcast.');
+    const data = (await res.json()) as { show?: PodcastShow; episodes?: PodcastEpisode[] };
+    return {
+      show: data.show,
+      episodes: Array.isArray(data.episodes) ? data.episodes : [],
+    };
+  }
+
+  const collectionId = decodeOpaqueToken(show.podcastRef, 0x73, 120) || show.id.replace(/^pod_/, '');
+  const res = await fetch(
+    `https://itunes.apple.com/lookup?id=${encodeURIComponent(collectionId)}&entity=podcastEpisode&limit=30`
+  );
+  if (!res.ok) throw new Error('Gagal memuat daftar episode podcast.');
+  const json = (await res.json()) as { results?: Array<ItunesPodcastRow & ItunesPodcastEpRow & { wrapperType?: string }> };
+  const rows = json.results ?? [];
+  const episodes: PodcastEpisode[] = [];
+  for (const row of rows) {
+    if (row.wrapperType === 'collection') continue;
+    if (!row.trackName || !row.episodeUrl) continue;
+    episodes.push({
+      id: `ep_${row.trackId ?? episodes.length}`,
+      podcastId: show.id,
+      title: row.trackName,
+      podcastTitle: row.collectionName || show.title,
+      publisher: row.artistName || show.publisher,
+      genre: show.genre || 'Podcast',
+      description: row.shortDescription || row.description || '',
+      durationSec: row.trackTimeMillis ? Math.max(60, Math.round(row.trackTimeMillis / 1000)) : 1200,
+      releaseDate: row.releaseDate ? row.releaseDate.slice(0, 10) : '',
+      streamUrl: cloakAudioUrl(row.episodeUrl) || row.episodeUrl,
+      coverUrl: cloakArtworkUrl(row.artworkUrl600 || row.artworkUrl160) || show.coverUrl,
+    });
+  }
+  return { show, episodes };
 }

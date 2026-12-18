@@ -83,7 +83,10 @@ async function fetchDirectLrcLib(
 
   const queryUrl = async (url: string): Promise<LrcLibItem[]> => {
     try {
-      const res = await fetch(url);
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(url, { signal: controller.signal });
+      window.clearTimeout(timer);
       if (!res.ok) return [];
       const json = (await res.json()) as unknown;
       return Array.isArray(json) ? (json as LrcLibItem[]) : [];
@@ -139,7 +142,10 @@ export async function fetchLyricsWithFallback(
         artist,
         duration: String(targetDuration),
       });
-      const res = await fetch(`/api/lyrics?${params.toString()}`);
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(`/api/lyrics?${params.toString()}`, { signal: controller.signal });
+      window.clearTimeout(timer);
       const cType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && cType.includes('application/json')) {
         const data = (await res.json()) as { lines?: LyricLine[]; synced?: boolean };

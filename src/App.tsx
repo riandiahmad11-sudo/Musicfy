@@ -122,13 +122,17 @@ import {
   OfflineIndicator,
   PWAInstallButton,
 } from './components/PWAInstallAndUpdate';
-import { cloakArtworkUrl, cloakAudioUrl, decodeMediaRef, hasBackendApiProxy, isNativeAndroidApk } from './utils/mediaCloak';
+import { cloakArtworkUrl, cloakAudioUrl, decodeMediaRef, encodeMediaRef, hasBackendApiProxy, isNativeAndroidApk } from './utils/mediaCloak';
 import {
   fetchArtistDiscographyClient,
   fetchDailyViralChartClient,
+  fetchFeaturedPodcastsClient,
+  resolveDirectAudioStreamClient,
   resolveFullTrackCandidates,
   resolveKaraokeTrackRef,
+  resolveVideoClipClient,
   searchMusicCatalogClient,
+  suggestMusicClient,
 } from './utils/mediaResolverClient';
 import { fetchLyricsWithFallback } from './utils/lyricsClient';
 import { audioVocalRemover } from './utils/vocalRemover';
@@ -224,6 +228,7 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const {
     currentVersion: appVersion,
+    currentBuildId: appBuildId,
     pendingUpdate: pendingAppUpdate,
     visibleUpdate: visibleAppUpdate,
     applyingUpdate: applyingAppUpdate,
@@ -350,18 +355,15 @@ export default function App() {
   const loadFeaturedPodcasts = useCallback(async (category?: string) => {
     setLoadingFeaturedPodcasts(true);
     try {
-      const catParam = category && category !== 'Semua' ? `&category=${encodeURIComponent(category)}` : '';
-      const res = await fetch(`/api/podcast/featured?country=ID${catParam}`);
-      if (!res.ok) return;
-      const data = (await res.json()) as { podcasts?: PodcastShow[] };
-      if (Array.isArray(data.podcasts)) {
-        setFeaturedPodcasts(
-          data.podcasts.map((p) => ({
-            ...p,
-            coverUrl: cloakArtworkUrl(p.coverUrl) || p.coverUrl,
-          }))
-        );
-      }
+      const podcasts = await fetchFeaturedPodcastsClient(
+        category && category !== 'Semua' ? category : undefined
+      );
+      setFeaturedPodcasts(
+        podcasts.map((p) => ({
+          ...p,
+          coverUrl: cloakArtworkUrl(p.coverUrl) || p.coverUrl,
+        }))
+      );
     } catch {
       // ignore transient network errors
     } finally {
@@ -402,6 +404,11 @@ export default function App() {
   const failedYtIdsRef = useRef<Record<string, Set<string>>>({});
   const ytCandidatesCacheRef = useRef<Record<string, Array<{ ref: string; durationSec?: number }>>>({});
   const activeEngineRef = useRef<'stream' | 'audio'>('stream');
+  const directStreamFallbackRef = useRef<{
+    reqId: number;
+    trackId: string;
+    fallbackToIframe: () => void;
+  } | null>(null);
   const activeBlobUrlRef = useRef<string | null>(null);
   const resolvedStreamCacheRef = useRef<Record<string, string>>({});
   const resolvedYtCacheRef = useRef<Record<string, { ref: string; durationSec?: number }>>({});
@@ -1743,9 +1750,14 @@ export default function App() {
 
       if (playRequestIdRef.current !== reqId) return;
 
-      // Never use 30-second iTunes previewUrl for online catalog playback; only allow direct HTML streams
-      // for Podcasts, Musician uploads, Studio AI, or explicit Offline Mode cache.
-      const allowHtmlStream = isPodcastTrack || isMusicianTrack || track.source === 'musicfy_ai' || offlineMode;
+      // Never use 30-second iTunes previewUrl for online catalog playback; allow direct HTML streams
+      // for Podcasts, Musician uploads, Studio AI, Offline Mode cache, or full-length resolved direct audio URLs.
+      const allowHtmlStream =
+        isPodcastTrack ||
+        isMusicianTrack ||
+        track.source === 'musicfy_ai' ||
+        offlineMode ||
+        Boolean(streamOverride);
       const streamUrl = allowHtmlStream
         ? cloakAudioUrl(streamOverride ?? track.streamUrl ?? resolvedStreamCacheRef.current[track.id] ?? null)
         : null;
@@ -1889,6 +1901,12 @@ export default function App() {
           }
         } catch {
           if (playRequestIdRef.current === reqId) {
+            const fb = directStreamFallbackRef.current;
+            if (fb && fb.reqId === reqId && fb.trackId === track.id) {
+              directStreamFallbackRef.current = null;
+              fb.fallbackToIframe();
+              return;
+            }
             setTrackLoading(false);
             setIsPlaying(false);
           }
@@ -2024,6 +2042,10 @@ export default function App() {
             }
           }, 15000);
 
+          const isLocalAppHost =
+            window.location.protocol === 'capacitor:' ||
+            window.location.hostname === 'localhost' ||
+            window.location.hostname === '127.0.0.1';
           const player = new YT.Player(mountNode, {
             width: 240,
             height: 135,
@@ -2036,7 +2058,9 @@ export default function App() {
               modestbranding: 1,
               playsinline: 1,
               rel: 0,
-              origin: window.location.origin,
+              ...(isLocalAppHost
+                ? { widget_referrer: 'https://riandiahmad11-sudo.github.io/Musicfy/' }
+                : { origin: window.location.origin }),
             },
             events: {
               onReady: (ev) => {
@@ -2357,10 +2381,12 @@ export default function App() {
     triggerAudioFadeIn,
   ]);
 
-  // Initialize primary stream player on mount for full original songs
+  // Initialize primary stream player on mount for web/desktop; on Android APK boot lazily when needed
   useEffect(() => {
     isAppMountedRef.current = true;
-    void ensureStreamPlayerReady();
+    if (!isNativeAndroidApk()) {
+      void ensureStreamPlayerReady();
+    }
 
     return () => {
       isAppMountedRef.current = false;
@@ -2445,7 +2471,8 @@ export default function App() {
       const cachedLyrics = resolvedLyricsCacheRef.current[track.id];
       const nextTrack = cachedLyrics && cachedLyrics.length > 0 ? { ...track, lyrics: cachedLyrics } : track;
 
-      if (autoPlay && (document.visibilityState === 'hidden' || isNativeAndroidApk())) {
+      directStreamFallbackRef.current = null;
+      if (autoPlay && document.visibilityState === 'hidden') {
         startBgKeepAlive();
       }
 
@@ -2489,8 +2516,7 @@ export default function App() {
         return;
       }
 
-      // Only route to HTML5 audio when playing Studio AI, Offline Mode, Podcasts, or Musician Uploads.
-      // Online catalog songs (even if previously saved offline) ALWAYS play full-length versions!
+      // Only route to HTML5 audio immediately when playing Studio AI, Offline Mode, Podcasts, or Musician Uploads.
       if (
         track.source === 'musicfy_ai' ||
         offlineMode ||
@@ -2509,6 +2535,8 @@ export default function App() {
         currentYtVideoIdRef.current = mediaRefToken;
         if (!autoPlay) {
           stopBgKeepAlive();
+        } else if (isNativeAndroidApk()) {
+          startBgKeepAlive();
         }
         applyExactOutputVolume('stream');
 
@@ -2542,7 +2570,7 @@ export default function App() {
           setTrackLoading(false);
           setIsPlaying(false);
           showToast(
-            `Pemutar lagu penuh belum dapat terhubung untuk "${nextTrack.title}". Periksa koneksi atau nonaktifkan pemblokir skrip lalu coba putar ulang.`
+            `Pemutar lagu penuh belum dapat terhubung untuk "${nextTrack.title}". Periksa koneksi atau coba putar ulang.`
           );
           return;
         }
@@ -2567,6 +2595,30 @@ export default function App() {
         setTrackLoading(false);
       };
 
+      const playBestOnlineMedia = async (mediaRefToken: string) => {
+        if (isNativeAndroidApk() && !karaokeModeRef.current) {
+          setTrackLoading(autoPlay);
+          const direct = await resolveDirectAudioStreamClient(mediaRefToken);
+          if (playRequestIdRef.current !== reqId) return;
+          if (direct?.url) {
+            currentYtVideoIdRef.current = mediaRefToken;
+            if (direct.durationSec && direct.durationSec > 10) {
+              setDuration(direct.durationSec);
+            }
+            directStreamFallbackRef.current = {
+              reqId,
+              trackId: nextTrack.id,
+              fallbackToIframe: () => {
+                void startStreamPlayback(mediaRefToken);
+              },
+            };
+            await playHtmlAudioFallback(nextTrack, autoPlay, direct.url, 0, reqId);
+            return;
+          }
+        }
+        await startStreamPlayback(mediaRefToken);
+      };
+
       if (karaokeModeRef.current) {
         setTrackLoading(true);
         const [karaokeRef] = await Promise.all([
@@ -2587,18 +2639,19 @@ export default function App() {
 
       if (knownRef && decodeMediaRef(knownRef)) {
         setTrackLoading(autoPlay);
-        await startStreamPlayback(knownRef);
+        await playBestOnlineMedia(knownRef);
         return;
       }
 
       setTrackLoading(true);
       try {
+        const shouldPrewarmYt = !isNativeAndroidApk() || karaokeModeRef.current;
         const [data] = await Promise.all([
           resolveFullTrackCandidates(`${nextTrack.title} ${nextTrack.artist}`, {
             durationSec: nextTrack.durationSec,
             skipRefs: failedSet,
           }),
-          ensureStreamPlayerReady(),
+          shouldPrewarmYt ? ensureStreamPlayerReady() : Promise.resolve(true),
         ]);
         if (playRequestIdRef.current !== reqId) return;
 
@@ -2619,7 +2672,7 @@ export default function App() {
           if (resolvedDur) {
             setDuration(resolvedDur);
           }
-          await startStreamPlayback(resolvedRef);
+          await playBestOnlineMedia(resolvedRef);
           return;
         }
       } catch {
@@ -2627,9 +2680,13 @@ export default function App() {
       }
 
       if (playRequestIdRef.current !== reqId) return;
+      if (nextTrack.streamUrl) {
+        await playHtmlAudioFallback(nextTrack, autoPlay, null, 0, reqId);
+        return;
+      }
       setTrackLoading(false);
       setIsPlaying(false);
-      showToast(`Lagu "${nextTrack.title}" belum dapat dimuat versi penuhnya. Periksa koneksi lalu coba putar ulang.`);
+      showToast(`Lagu "${nextTrack.title}" belum dapat dimuat saat ini. Periksa koneksi internet lalu coba putar ulang.`);
     },
     [
       offlineMode,
@@ -3183,13 +3240,9 @@ export default function App() {
     setDspSuggestLoading(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(`/api/dsp/suggest?q=${encodeURIComponent(clean)}&country=ID`, {
-          signal: controller.signal,
-        });
-        if (!res.ok) return;
-        const data = (await res.json()) as { suggestions?: SearchSuggestion[] };
-        if (Array.isArray(data.suggestions)) {
-          setDspRemoteSuggestions(data.suggestions);
+        const suggestions = await suggestMusicClient(clean, controller.signal);
+        if (!controller.signal.aborted) {
+          setDspRemoteSuggestions(suggestions);
         }
       } catch {
         // ignore abort or transient failures
@@ -3495,9 +3548,9 @@ export default function App() {
       const failedSet = failedVideoClipIdsRef.current[track.id] ?? new Set<string>();
       const cachedList = resolvedVideoClipCacheRef.current[track.id];
       if (cachedList !== undefined) {
-        const single = cachedList[0];
-        if (single && !failedSet.has(single.ref)) {
-          setVideoClipCandidates([single]);
+        const validList = cachedList.filter((c) => c?.ref && !failedSet.has(c.ref));
+        if (validList.length > 0) {
+          setVideoClipCandidates(validList);
           setVideoClipCandidateIdx(0);
           setVideoClipLoading(false);
           setVideoClipError(null);
@@ -3515,49 +3568,22 @@ export default function App() {
       setVideoClipCandidateIdx(0);
 
       try {
-        const skipList = Array.from(failedSet).join(',');
-        const params = new URLSearchParams({
-          q: `${track.artist} ${track.title}`,
+        const candidates = await resolveVideoClipClient({
           title: track.title,
           artist: track.artist,
-          duration: String(Math.round(track.durationSec || 0)),
+          durationSec: track.durationSec,
+          skipRefs: failedSet,
         });
-        if (skipList) params.set('skip', skipList);
-
-        const res = await fetch(`/api/dsp/video-clip?${params.toString()}`);
         if (reqId !== videoClipReqIdRef.current) return;
 
-        let chosen: VideoClipCandidate | null = null;
-        if (res.ok) {
-          const data = (await res.json()) as {
-            mediaRef?: string | null;
-            title?: string | null;
-            author?: string | null;
-            durationSec?: number | null;
-            candidates?: VideoClipCandidate[];
-          };
-          const first = Array.isArray(data.candidates) && data.candidates.length > 0 ? data.candidates[0] : null;
-          if (first?.ref && !failedSet.has(first.ref)) {
-            chosen = first;
-          } else if (data.mediaRef && !failedSet.has(data.mediaRef)) {
-            chosen = {
-              ref: data.mediaRef,
-              title: data.title || track.title,
-              author: data.author || track.artist,
-              durationSec: data.durationSec || track.durationSec || 0,
-            };
-          }
-        }
+        const validList = candidates.filter((c) => c?.ref && !failedSet.has(c.ref));
+        resolvedVideoClipCacheRef.current[track.id] = validList;
 
-        if (reqId !== videoClipReqIdRef.current) return;
-
-        if (chosen) {
-          resolvedVideoClipCacheRef.current[track.id] = [chosen];
-          setVideoClipCandidates([chosen]);
+        if (validList.length > 0) {
+          setVideoClipCandidates(validList);
           setVideoClipCandidateIdx(0);
           setVideoClipError(null);
         } else {
-          resolvedVideoClipCacheRef.current[track.id] = [];
           setVideoClipCandidates([]);
           setVideoClipError(`Video clip asli untuk "${track.title}" tidak tersedia.`);
         }
@@ -3643,13 +3669,24 @@ export default function App() {
       if (!failedVideoClipIdsRef.current[trk.id]) {
         failedVideoClipIdsRef.current[trk.id] = new Set();
       }
-      failedVideoClipIdsRef.current[trk.id].add(failedVideoId);
+      const failedSet = failedVideoClipIdsRef.current[trk.id];
+      failedSet.add(failedVideoId);
+
+      const remaining = videoClipCandidates.filter((c) => c?.ref && !failedSet.has(c.ref));
+      if (remaining.length > 0) {
+        resolvedVideoClipCacheRef.current[trk.id] = remaining;
+        setVideoClipCandidates(remaining);
+        setVideoClipCandidateIdx(0);
+        setVideoClipError(null);
+        return;
+      }
+
       resolvedVideoClipCacheRef.current[trk.id] = [];
       setVideoClipCandidates([]);
       setVideoClipCandidateIdx(0);
       setVideoClipError(`Video clip asli untuk "${trk.title}" tidak tersedia untuk diputar.`);
     },
-    [videoClipTrack]
+    [videoClipTrack, videoClipCandidates]
   );
 
   const handleCloseVideoClip = useCallback(
@@ -3755,7 +3792,7 @@ export default function App() {
     const commitThrottledTime = (nextTimeSec: number, nowMs: number) => {
       currentTimeRef.current = nextTimeSec;
       const needsFineSync = lyricsDockOpenRef.current || nowPlayingModalOpenRef.current;
-      const minIntervalMs = needsFineSync ? 80 : 250;
+      const minIntervalMs = needsFineSync ? 110 : 480;
       if (nowMs - lastUiTimeCommitRef.current >= minIntervalMs) {
         lastUiTimeCommitRef.current = nowMs;
         setCurrentTime(nextTimeSec);
@@ -5150,7 +5187,12 @@ export default function App() {
           if (activeEngineRef.current === 'audio' && audioRef.current) {
             const t = audioRef.current.currentTime;
             currentTimeRef.current = t;
-            setCurrentTime(t);
+            const nowMs = performance.now();
+            const needsFineSync = lyricsDockOpenRef.current || nowPlayingModalOpenRef.current;
+            if (nowMs - lastUiTimeCommitRef.current >= (needsFineSync ? 120 : 480)) {
+              lastUiTimeCommitRef.current = nowMs;
+              setCurrentTime(t);
+            }
             if (t >= 0.15) {
               clearPodcastFallbackWatchdog();
               setTrackLoading(false);
@@ -5217,11 +5259,17 @@ export default function App() {
             }
             return;
           }
+          const fb = directStreamFallbackRef.current;
+          if (fb && fb.reqId === playRequestIdRef.current && fb.trackId === activeTrackRef.current?.id) {
+            directStreamFallbackRef.current = null;
+            fb.fallbackToIframe();
+            return;
+          }
           clearPodcastFallbackWatchdog();
           setTrackLoading(false);
           setIsPlaying(false);
           if (el.src && !el.src.startsWith('blob:')) {
-            showToast('Stream audio tidak tersedia dari penerbit. Coba putar episode atau lagu lain.');
+            showToast('Stream audio tidak tersedia dari penyedia. Coba putar episode atau lagu lain.');
           }
         }}
       />
@@ -7926,6 +7974,12 @@ export default function App() {
         onClose={(resumeSec) => void handleCloseVideoClip(resumeSec)}
         onSelectCandidate={(idx) => setVideoClipCandidateIdx(idx)}
         onCandidateError={(failedId) => void handleVideoClipCandidateError(failedId)}
+        onRetry={() => {
+          if (videoClipTrack) {
+            delete resolvedVideoClipCacheRef.current[videoClipTrack.id];
+            void loadVideoClipForTrack(videoClipTrack, videoClipStartSec);
+          }
+        }}
         onPrevTrack={handleVideoClipPrev}
         onNextTrack={handleVideoClipNext}
         onToggleLike={(trk) => void handleToggleLikeTrack(trk)}
@@ -7950,6 +8004,7 @@ export default function App() {
         offlineCount={offlineTracks.length}
         saving={savingAccountPrefs}
         appVersion={appVersion}
+        appBuildId={appBuildId}
         checkingUpdate={checkingAppUpdate}
         pendingUpdate={pendingAppUpdate}
         applyingUpdate={applyingAppUpdate}

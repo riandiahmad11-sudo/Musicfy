@@ -21,7 +21,8 @@ import {
 } from 'lucide-react';
 import { PodcastEpisode, PodcastShow, Track } from '../types';
 import { formatTimeSec } from '../utils/offlineStorage';
-import { cloakArtworkUrl, cloakAudioUrl } from '../utils/mediaCloak';
+import { cloakArtworkUrl, cloakAudioUrl, hasBackendApiProxy } from '../utils/mediaCloak';
+import { fetchPodcastEpisodesClient, searchPodcastsClient } from '../utils/mediaResolverClient';
 import { COVER_VIRAL } from '../data/catalog';
 
 interface PodcastSuggestion {
@@ -219,14 +220,44 @@ export const PodcastView: React.FC<PodcastViewProps> = ({
     setSuggestLoading(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(
-          `/api/podcast/suggest?q=${encodeURIComponent(clean)}&country=ID`,
-          { signal: controller.signal }
-        );
-        if (!res.ok) return;
-        const data = (await res.json()) as { suggestions?: PodcastSuggestion[] };
-        if (Array.isArray(data.suggestions)) {
-          setSuggestions(data.suggestions);
+        if (hasBackendApiProxy()) {
+          const res = await fetch(
+            `/api/podcast/suggest?q=${encodeURIComponent(clean)}&country=ID`,
+            { signal: controller.signal }
+          );
+          if (!res.ok) return;
+          const data = (await res.json()) as { suggestions?: PodcastSuggestion[] };
+          if (Array.isArray(data.suggestions)) {
+            setSuggestions(data.suggestions);
+          }
+        } else {
+          const res = await fetch(
+            `https://itunes.apple.com/search?term=${encodeURIComponent(clean)}&country=ID&entity=podcast&limit=6`,
+            { signal: controller.signal }
+          );
+          if (!res.ok) return;
+          const json = (await res.json()) as {
+            results?: Array<{
+              collectionId?: number;
+              collectionName?: string;
+              artistName?: string;
+              primaryGenreName?: string;
+              artworkUrl100?: string;
+            }>;
+          };
+          const mapped: PodcastSuggestion[] = (json.results ?? [])
+            .filter((r) => Boolean(r.collectionName))
+            .map((r, i) => ({
+              id: `psg_${r.collectionId || i}`,
+              type: 'query' as const,
+              label: r.collectionName || '',
+              subtitle: r.artistName || 'Podcast',
+              query: r.collectionName || clean,
+              artworkUrl: cloakArtworkUrl(r.artworkUrl100),
+              publisher: r.artistName,
+              genre: r.primaryGenreName,
+            }));
+          setSuggestions(mapped);
         }
       } catch {
         // ignore abort
@@ -258,20 +289,7 @@ export const PodcastView: React.FC<PodcastViewProps> = ({
     setEpisodesError(null);
     setShowDetailMeta(selectedShow);
 
-    const params = new URLSearchParams({
-      podcastRef: selectedShow.podcastRef,
-      title: selectedShow.title,
-      publisher: selectedShow.publisher,
-    });
-    if (selectedShow.feedRef) {
-      params.set('feedRef', selectedShow.feedRef);
-    }
-
-    fetch(`/api/podcast/episodes?${params.toString()}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error('Gagal memuat daftar episode podcast.');
-        return (await res.json()) as { show?: PodcastShow; episodes?: PodcastEpisode[] };
-      })
+    fetchPodcastEpisodesClient(selectedShow)
       .then((data) => {
         if (cancelled) return;
         if (data.show) {
@@ -316,12 +334,7 @@ export const PodcastView: React.FC<PodcastViewProps> = ({
       setHasSearched(true);
 
       try {
-        const res = await fetch(`/api/podcast/search?q=${encodeURIComponent(q)}&country=ID`);
-        if (!res.ok) throw new Error('Gagal mencari podcast.');
-        const data = (await res.json()) as {
-          podcasts?: PodcastShow[];
-          episodes?: PodcastEpisode[];
-        };
+        const data = await searchPodcastsClient(q);
         setSearchPodcasts(Array.isArray(data.podcasts) ? data.podcasts : []);
         setSearchEpisodes(Array.isArray(data.episodes) ? data.episodes : []);
       } catch (err) {
@@ -396,18 +409,7 @@ export const PodcastView: React.FC<PodcastViewProps> = ({
       onUnlockAudio?.();
       setQuickPlayingShowId(pod.id);
       try {
-        const params = new URLSearchParams({
-          podcastRef: pod.podcastRef,
-          title: pod.title,
-          publisher: pod.publisher,
-        });
-        if (pod.feedRef) params.set('feedRef', pod.feedRef);
-        const res = await fetch(`/api/podcast/episodes?${params.toString()}`);
-        if (!res.ok) {
-          onSelectShow(pod);
-          return;
-        }
-        const data = (await res.json()) as { show?: PodcastShow; episodes?: PodcastEpisode[] };
+        const data = await fetchPodcastEpisodesClient(pod);
         const eps = Array.isArray(data.episodes) ? data.episodes : [];
         const tracks = eps.map(podcastEpisodeToTrack);
         const playable = tracks.filter((t) => Boolean(t.streamUrl));

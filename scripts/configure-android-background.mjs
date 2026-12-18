@@ -15,6 +15,49 @@ if (!fs.existsSync(ANDROID_DIR)) {
 
 fs.mkdirSync(PKG_PATH, { recursive: true });
 
+// 0. Resolve authoritative versionName & versionCode from RELEASE_TAG / VITE_APP_VERSION / package.json
+function resolveAndroidVersion() {
+  let raw = (process.env.RELEASE_TAG || process.env.VITE_APP_VERSION || '').trim();
+  if (!raw) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
+      raw = String(pkg.version || '1.3.0').trim();
+    } catch {
+      raw = '1.3.0';
+    }
+  }
+  const cleanName = raw.replace(/^v/i, '').split('+')[0] || '1.3.0';
+  const parts = cleanName
+    .split('-')[0]
+    .split('.')
+    .map((n) => {
+      const parsed = Number.parseInt(n.replace(/[^\d]/g, ''), 10);
+      return Number.isFinite(parsed) ? parsed : 0;
+    });
+  const major = parts[0] ?? 1;
+  const minor = parts[1] ?? 0;
+  const patch = parts[2] ?? 0;
+  const code = Math.max(1, major * 10000 + minor * 100 + patch);
+  return { versionName: cleanName, versionCode: code };
+}
+
+const { versionName, versionCode } = resolveAndroidVersion();
+
+// Patch android/app/build.gradle or build.gradle.kts with synchronized versionName & versionCode
+for (const gradleFile of ['build.gradle', 'build.gradle.kts']) {
+  const gradlePath = path.join(APP_DIR, gradleFile);
+  if (!fs.existsSync(gradlePath)) continue;
+  let gradle = fs.readFileSync(gradlePath, 'utf-8');
+  if (gradleFile.endsWith('.kts')) {
+    gradle = gradle.replace(/versionCode\s*=\s*\d+/g, `versionCode = ${versionCode}`);
+    gradle = gradle.replace(/versionName\s*=\s*"[^"]*"/g, `versionName = "${versionName}"`);
+  } else {
+    gradle = gradle.replace(/versionCode\s+\d+/g, `versionCode ${versionCode}`);
+    gradle = gradle.replace(/versionName\s+"[^"]*"/g, `versionName "${versionName}"`);
+  }
+  fs.writeFileSync(gradlePath, gradle, 'utf-8');
+}
+
 // 1. Copy Musicfy PWA icons into Android mipmap directories
 const iconMain = path.join(ROOT_DIR, 'public', 'pwa-512x512.png');
 const iconSmall = path.join(ROOT_DIR, 'public', 'pwa-192x192.png');
@@ -62,6 +105,13 @@ for (const perm of requiredPermissions) {
       `    <uses-permission android:name="${perm}" />\n\n    <application`
     );
   }
+}
+
+if (!manifest.includes('android:hardwareAccelerated=')) {
+  manifest = manifest.replace(
+    '<application',
+    '<application\n        android:hardwareAccelerated="true"'
+  );
 }
 
 if (!manifest.includes('android:launchMode=')) {
@@ -466,11 +516,12 @@ public class MusicPlaybackService extends Service {
 
 fs.writeFileSync(path.join(PKG_PATH, 'MusicPlaybackService.java'), serviceJava, 'utf-8');
 
-// 4. Write MainActivity.java with system-bar insets, OAuth deep-link handler, and persistent WebView background playback
+// 4. Write MainActivity.java with system-bar insets, OAuth deep-link handler, WebView UA optimization, InnerTube search & direct audio stream extraction
 const mainActivityJava = `package com.musicfy.app;
 
 import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -479,6 +530,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -490,10 +542,12 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -507,6 +561,9 @@ import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 1001;
+    private static final String CHROME_MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService mediaExecutor = Executors.newCachedThreadPool();
     private boolean bridgeConfigured = false;
@@ -644,9 +701,29 @@ public class MainActivity extends BridgeActivity {
         }
         bridgeConfigured = true;
         WebView webView = getBridge().getWebView();
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+
         WebSettings settings = webView.getSettings();
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setJavaScriptEnabled(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+
+        String ua = settings.getUserAgentString();
+        if (ua != null && !ua.isEmpty()) {
+            String cleanUa = ua.replace("; wv)", ")").replace("; wv;", ";").trim();
+            settings.setUserAgentString(cleanUa);
+        } else {
+            settings.setUserAgentString(CHROME_MOBILE_UA);
+        }
+
+        try {
+            CookieManager.getInstance().setAcceptCookie(true);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+        } catch (Exception ignored) {
+        }
+
         webView.addJavascriptInterface(new NativeBgBridge(), "MusicfyNativeBg");
     }
 
@@ -696,6 +773,29 @@ public class MainActivity extends BridgeActivity {
     }
 
     private class NativeBgBridge {
+        @JavascriptInterface
+        public String getAppVersionName() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                return info.versionName != null ? info.versionName : "${versionName}";
+            } catch (Exception e) {
+                return "${versionName}";
+            }
+        }
+
+        @JavascriptInterface
+        public int getAppVersionCode() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    return (int) info.getLongVersionCode();
+                }
+                return info.versionCode;
+            } catch (Exception e) {
+                return ${versionCode};
+            }
+        }
+
         @JavascriptInterface
         public void syncState(boolean playing, String title, String artist, String album) {
             Intent intent = new Intent(MainActivity.this, MusicPlaybackService.class);
@@ -758,6 +858,18 @@ public class MainActivity extends BridgeActivity {
             final int targetDurationSec,
             final boolean preferAlt
         ) {
+            resolveMediaAsyncEx(requestId, query, skipCsv, targetDurationSec, preferAlt, false);
+        }
+
+        @JavascriptInterface
+        public void resolveMediaAsyncEx(
+            final String requestId,
+            final String query,
+            final String skipCsv,
+            final int targetDurationSec,
+            final boolean preferAlt,
+            final boolean rawQuery
+        ) {
             mediaExecutor.execute(() -> {
                 JSONArray outputItems = new JSONArray();
                 try {
@@ -771,10 +883,12 @@ public class MainActivity extends BridgeActivity {
 
                     String cleanQ = query != null ? query.trim() : "";
                     if (!cleanQ.isEmpty()) {
-                        String primaryQ = preferAlt ? (cleanQ + " lyric") : (cleanQ + " official audio");
-                        List<JSONObject> merged = fetchYtCandidates(primaryQ, skipSet, targetDurationSec, preferAlt);
-                        if (merged.size() < 4) {
-                            List<JSONObject> fallbackList = fetchYtCandidates(cleanQ, skipSet, targetDurationSec, preferAlt);
+                        String primaryQ = rawQuery
+                            ? cleanQ
+                            : (preferAlt ? (cleanQ + " lyric") : (cleanQ + " official audio"));
+                        List<JSONObject> merged = fetchYtCandidates(primaryQ, skipSet, targetDurationSec, preferAlt, rawQuery);
+                        if (merged.size() < 4 && !rawQuery) {
+                            List<JSONObject> fallbackList = fetchYtCandidates(cleanQ, skipSet, targetDurationSec, preferAlt, rawQuery);
                             Set<String> seenIds = new HashSet<>();
                             for (JSONObject item : merged) {
                                 seenIds.add(item.optString("videoId"));
@@ -789,7 +903,7 @@ public class MainActivity extends BridgeActivity {
                         }
 
                         Collections.sort(merged, (a, b) -> Double.compare(b.optDouble("_score", 0), a.optDouble("_score", 0)));
-                        int limit = Math.min(merged.size(), 8);
+                        int limit = Math.min(merged.size(), 10);
                         for (int i = 0; i < limit; i++) {
                             JSONObject cand = merged.get(i);
                             JSONObject cleanCand = new JSONObject();
@@ -813,33 +927,215 @@ public class MainActivity extends BridgeActivity {
                 });
             });
         }
+
+        @JavascriptInterface
+        public void resolveAudioStreamAsync(final String requestId, final String videoId) {
+            mediaExecutor.execute(() -> {
+                JSONObject result = new JSONObject();
+                try {
+                    if (videoId != null && !videoId.trim().isEmpty()) {
+                        result = fetchDirectAudioStream(videoId.trim());
+                    }
+                } catch (Exception ignored) {
+                }
+                final String url = result != null ? result.optString("url", "") : "";
+                final String mimeType = result != null ? result.optString("mimeType", "") : "";
+                final int durationSec = result != null ? result.optInt("durationSec", 0) : 0;
+                runOnUiThread(() -> {
+                    if (getBridge() == null || getBridge().getWebView() == null) return;
+                    String js = "window.dispatchEvent(new CustomEvent('musicfy-native-audio-stream', { detail: { requestId: "
+                        + JSONObject.quote(requestId != null ? requestId : "")
+                        + ", url: " + JSONObject.quote(url)
+                        + ", mimeType: " + JSONObject.quote(mimeType)
+                        + ", durationSec: " + durationSec
+                        + " } }));";
+                    getBridge().getWebView().evaluateJavascript(js, null);
+                });
+            });
+        }
     }
 
     private List<JSONObject> fetchYtCandidates(
         String searchQuery,
         Set<String> skipSet,
         int targetDurationSec,
-        boolean preferAlt
+        boolean preferAlt,
+        boolean rawQuery
+    ) {
+        List<JSONObject> innerTubeResults = fetchYtCandidatesInnerTube(searchQuery, skipSet, targetDurationSec, preferAlt, rawQuery);
+        if (!innerTubeResults.isEmpty()) {
+            return innerTubeResults;
+        }
+        return fetchYtCandidatesHtml(searchQuery, skipSet, targetDurationSec, preferAlt, rawQuery);
+    }
+
+    private List<JSONObject> fetchYtCandidatesInnerTube(
+        String searchQuery,
+        Set<String> skipSet,
+        int targetDurationSec,
+        boolean preferAlt,
+        boolean rawQuery
     ) {
         List<JSONObject> results = new ArrayList<>();
         HttpURLConnection conn = null;
         try {
-            URL url = new URL("https://www.youtube.com/results?search_query=" + URLEncoder.encode(searchQuery, "UTF-8"));
+            URL url = new URL("https://www.youtube.com/youtubei/v1/search?prettyPrint=false");
             conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(7000);
-            conn.setReadTimeout(7000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(5500);
+            conn.setReadTimeout(5500);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             conn.setRequestProperty(
                 "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
             );
-            conn.setRequestProperty("Accept-Language", "id-ID,id;q=0.9,en;q=0.8");
+            conn.setRequestProperty("Origin", "https://www.youtube.com");
+            conn.setRequestProperty("Referer", "https://www.youtube.com/");
+
+            JSONObject client = new JSONObject();
+            client.put("clientName", "WEB");
+            client.put("clientVersion", "2.20241126.01.00");
+            client.put("hl", "id");
+            client.put("gl", "ID");
+
+            JSONObject context = new JSONObject();
+            context.put("client", client);
+
+            JSONObject payload = new JSONObject();
+            payload.put("context", context);
+            payload.put("query", searchQuery);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
 
             if (conn.getResponseCode() != 200) {
                 return results;
             }
 
             StringBuilder sb = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"))) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+
+            JSONObject root = new JSONObject(sb.toString());
+            Set<String> seen = new HashSet<>();
+            collectVideoRenderers(root, results, seen, skipSet, targetDurationSec, preferAlt, rawQuery, searchQuery);
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return results;
+    }
+
+    private void collectVideoRenderers(
+        Object node,
+        List<JSONObject> results,
+        Set<String> seen,
+        Set<String> skipSet,
+        int targetDurationSec,
+        boolean preferAlt,
+        boolean rawQuery,
+        String searchQuery
+    ) {
+        if (node == null || results.size() >= 30) return;
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            JSONObject vr = obj.optJSONObject("videoRenderer");
+            if (vr != null) {
+                addVideoRendererEntry(vr, results, seen, skipSet, targetDurationSec, preferAlt, rawQuery, searchQuery);
+                return;
+            }
+            JSONArray names = obj.names();
+            if (names != null) {
+                for (int i = 0; i < names.length() && results.size() < 30; i++) {
+                    String key = names.optString(i);
+                    collectVideoRenderers(obj.opt(key), results, seen, skipSet, targetDurationSec, preferAlt, rawQuery, searchQuery);
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length() && results.size() < 30; i++) {
+                collectVideoRenderers(arr.opt(i), results, seen, skipSet, targetDurationSec, preferAlt, rawQuery, searchQuery);
+            }
+        }
+    }
+
+    private void addVideoRendererEntry(
+        JSONObject vr,
+        List<JSONObject> results,
+        Set<String> seen,
+        Set<String> skipSet,
+        int targetDurationSec,
+        boolean preferAlt,
+        boolean rawQuery,
+        String searchQuery
+    ) {
+        try {
+            String videoId = vr.optString("videoId", "");
+            if (videoId.length() < 6 || videoId.length() > 20 || skipSet.contains(videoId) || seen.contains(videoId)) {
+                return;
+            }
+
+            JSONObject lengthObj = vr.optJSONObject("lengthText");
+            String lengthText = lengthObj != null ? lengthObj.optString("simpleText", "") : "";
+            int durSec = parseDurationTextSec(lengthText);
+            int minDur = rawQuery ? 45 : 75;
+            int maxDur = rawQuery ? 900 : 660;
+            if (durSec < minDur || durSec > maxDur) return;
+
+            String titleText = extractRunsText(vr.optJSONObject("title"));
+            String authorText = extractRunsText(vr.optJSONObject("ownerText"));
+            if (authorText.isEmpty()) authorText = extractRunsText(vr.optJSONObject("shortBylineText"));
+            if (authorText.isEmpty()) authorText = "Musisi";
+
+            double score = rawQuery
+                ? scoreVideoClipJava(titleText, authorText, durSec, targetDurationSec)
+                : scoreCandidateJava(titleText, authorText, durSec, targetDurationSec, preferAlt, searchQuery);
+
+            JSONObject entry = new JSONObject();
+            entry.put("videoId", videoId);
+            entry.put("durationSec", durSec);
+            entry.put("title", titleText);
+            entry.put("author", authorText);
+            entry.put("_score", score);
+            results.add(entry);
+            seen.add(videoId);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private List<JSONObject> fetchYtCandidatesHtml(
+        String searchQuery,
+        Set<String> skipSet,
+        int targetDurationSec,
+        boolean preferAlt,
+        boolean rawQuery
+    ) {
+        List<JSONObject> results = new ArrayList<>();
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("https://www.youtube.com/results?search_query=" + URLEncoder.encode(searchQuery, "UTF-8"));
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            );
+            conn.setRequestProperty("Accept-Language", "id-ID,id;q=0.9,en;q=0.8");
+            conn.setRequestProperty("Cookie", "SOCS=CAISHAgBEhJnd3NfMjAyNDAxMTAtMF9SQzEaAmVuIAEaBgiA_LCuBg");
+
+            if (conn.getResponseCode() != 200) {
+                return results;
+            }
+
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     sb.append(line);
@@ -860,62 +1156,152 @@ public class MainActivity extends BridgeActivity {
             if (jsonEnd <= jsonStart) return results;
 
             JSONObject root = new JSONObject(html.substring(jsonStart, jsonEnd));
-            JSONObject contents = root.optJSONObject("contents");
-            if (contents == null) return results;
-            JSONObject twoCol = contents.optJSONObject("twoColumnSearchResultsRenderer");
-            if (twoCol == null) return results;
-            JSONObject primary = twoCol.optJSONObject("primaryContents");
-            if (primary == null) return results;
-            JSONObject sectionList = primary.optJSONObject("sectionListRenderer");
-            if (sectionList == null) return results;
-            JSONArray sections = sectionList.optJSONArray("contents");
-            if (sections == null) return results;
-
             Set<String> seen = new HashSet<>();
-            for (int s = 0; s < sections.length() && results.size() < 30; s++) {
-                JSONObject secObj = sections.optJSONObject(s);
-                if (secObj == null) continue;
-                JSONObject itemSection = secObj.optJSONObject("itemSectionRenderer");
-                if (itemSection == null) continue;
-                JSONArray items = itemSection.optJSONArray("contents");
-                if (items == null) continue;
-
-                for (int i = 0; i < items.length() && results.size() < 30; i++) {
-                    JSONObject itemObj = items.optJSONObject(i);
-                    if (itemObj == null) continue;
-                    JSONObject vr = itemObj.optJSONObject("videoRenderer");
-                    if (vr == null) continue;
-
-                    String videoId = vr.optString("videoId", "");
-                    if (videoId.length() < 6 || videoId.length() > 20 || skipSet.contains(videoId) || seen.contains(videoId)) {
-                        continue;
-                    }
-
-                    JSONObject lengthObj = vr.optJSONObject("lengthText");
-                    String lengthText = lengthObj != null ? lengthObj.optString("simpleText", "") : "";
-                    int durSec = parseDurationTextSec(lengthText);
-                    if (durSec < 75 || durSec > 660) continue;
-
-                    String titleText = extractRunsText(vr.optJSONObject("title"));
-                    String authorText = extractRunsText(vr.optJSONObject("ownerText"));
-                    if (authorText.isEmpty()) authorText = "Musisi";
-
-                    double score = scoreCandidateJava(titleText, authorText, durSec, targetDurationSec, preferAlt, searchQuery);
-                    JSONObject entry = new JSONObject();
-                    entry.put("videoId", videoId);
-                    entry.put("durationSec", durSec);
-                    entry.put("title", titleText);
-                    entry.put("author", authorText);
-                    entry.put("_score", score);
-                    results.add(entry);
-                    seen.add(videoId);
-                }
-            }
+            collectVideoRenderers(root, results, seen, skipSet, targetDurationSec, preferAlt, rawQuery, searchQuery);
         } catch (Exception ignored) {
         } finally {
             if (conn != null) conn.disconnect();
         }
         return results;
+    }
+
+    private JSONObject fetchDirectAudioStream(String videoId) {
+        JSONObject iosRes = queryInnerTubeAudioFormat(
+            videoId,
+            "IOS",
+            "19.29.1",
+            "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)",
+            true
+        );
+        if (iosRes != null && !iosRes.optString("url", "").isEmpty()) {
+            return iosRes;
+        }
+
+        JSONObject vrRes = queryInnerTubeAudioFormat(
+            videoId,
+            "ANDROID_VR",
+            "1.60.19",
+            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1)",
+            false
+        );
+        if (vrRes != null && !vrRes.optString("url", "").isEmpty()) {
+            return vrRes;
+        }
+
+        JSONObject androidRes = queryInnerTubeAudioFormat(
+            videoId,
+            "ANDROID",
+            "19.29.37",
+            "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip",
+            false
+        );
+        if (androidRes != null && !androidRes.optString("url", "").isEmpty()) {
+            return androidRes;
+        }
+
+        return new JSONObject();
+    }
+
+    private JSONObject queryInnerTubeAudioFormat(
+        String videoId,
+        String clientName,
+        String clientVersion,
+        String userAgent,
+        boolean includeIosDevice
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("User-Agent", userAgent);
+
+            JSONObject client = new JSONObject();
+            client.put("clientName", clientName);
+            client.put("clientVersion", clientVersion);
+            client.put("hl", "id");
+            client.put("gl", "ID");
+            if (includeIosDevice) {
+                client.put("deviceMake", "Apple");
+                client.put("deviceModel", "iPhone16,2");
+                client.put("osName", "iPhone");
+                client.put("osVersion", "17.5.1.21F90");
+            } else {
+                client.put("androidSdkVersion", 34);
+            }
+
+            JSONObject context = new JSONObject();
+            context.put("client", client);
+
+            JSONObject payload = new JSONObject();
+            payload.put("context", context);
+            payload.put("videoId", videoId);
+            payload.put("contentCheckOk", true);
+            payload.put("racyCheckOk", true);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+
+            if (conn.getResponseCode() != 200) return null;
+
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+
+            JSONObject root = new JSONObject(sb.toString());
+            JSONObject streamingData = root.optJSONObject("streamingData");
+            if (streamingData == null) return null;
+
+            JSONArray adaptive = streamingData.optJSONArray("adaptiveFormats");
+            if (adaptive == null) return null;
+
+            String bestUrl = "";
+            String bestMime = "";
+            int bestScore = -1;
+            int durationSec = 0;
+
+            for (int i = 0; i < adaptive.length(); i++) {
+                JSONObject fmt = adaptive.optJSONObject(i);
+                if (fmt == null) continue;
+                String directUrl = fmt.optString("url", "");
+                if (directUrl.isEmpty()) continue;
+                String mime = fmt.optString("mimeType", "").toLowerCase(Locale.US);
+                if (!mime.startsWith("audio/")) continue;
+
+                int bitrate = fmt.optInt("bitrate", 0);
+                int score = mime.contains("audio/mp4") ? 1000000 + bitrate : bitrate;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestUrl = directUrl;
+                    bestMime = mime;
+                    long approxMs = fmt.optLong("approxDurationMs", 0L);
+                    if (approxMs > 0) {
+                        durationSec = (int) Math.round(approxMs / 1000.0);
+                    }
+                }
+            }
+
+            if (!bestUrl.isEmpty()) {
+                JSONObject res = new JSONObject();
+                res.put("url", bestUrl);
+                res.put("mimeType", bestMime);
+                res.put("durationSec", durationSec);
+                return res;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
     }
 
     private String extractRunsText(JSONObject obj) {
@@ -943,6 +1329,29 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception ignored) {
         }
         return 0;
+    }
+
+    private double scoreVideoClipJava(String rawTitle, String rawAuthor, int durationSec, int targetDurationSec) {
+        String lowerTitle = rawTitle.toLowerCase(Locale.US);
+        String lowerAuthor = rawAuthor.toLowerCase(Locale.US);
+        double score = 0.0;
+        if (lowerTitle.contains("official music video") || lowerTitle.contains("official mv") || lowerTitle.contains("official video clip")) {
+            score += 60;
+        } else if (lowerTitle.contains("official video")) {
+            score += 45;
+        } else if (lowerTitle.contains("music video") || lowerTitle.contains("video clip") || lowerTitle.contains(" mv")) {
+            score += 25;
+        }
+        if (lowerAuthor.contains("vevo") || lowerAuthor.contains("official")) score += 20;
+        if (lowerAuthor.endsWith("- topic")) score -= 60;
+        if (lowerTitle.contains("cover") || lowerTitle.contains("karaoke") || lowerTitle.contains("lyric") || lowerTitle.contains("lirik") || lowerTitle.contains("audio only")) {
+            score -= 50;
+        }
+        if (targetDurationSec > 0) {
+            int diff = Math.abs(durationSec - targetDurationSec);
+            score -= diff * 0.6;
+        }
+        return score;
     }
 
     private double scoreCandidateJava(
@@ -1000,4 +1409,6 @@ public class MainActivity extends BridgeActivity {
 `;
 
 fs.writeFileSync(path.join(PKG_PATH, 'MainActivity.java'), mainActivityJava, 'utf-8');
-console.log('Android background audio service, deep-link OAuth, system insets, and launcher icons configured cleanly.');
+console.log(
+  `Android background audio service, InnerTube media/audio-stream bridge, WebView UA optimization, and build version ${versionName} (${versionCode}) configured cleanly.`
+);

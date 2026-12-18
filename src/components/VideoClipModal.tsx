@@ -12,7 +12,7 @@ import {
   Minimize2,
 } from 'lucide-react';
 import { Track } from '../types';
-import { decodeMediaRef } from '../utils/mediaCloak';
+import { decodeMediaRef, isNativeAndroidApk } from '../utils/mediaCloak';
 import { loadYouTubeIframeApi, YTPlayerInstance } from '../utils/youtubePlayer';
 import { formatTimeSec } from '../utils/offlineStorage';
 
@@ -35,6 +35,7 @@ interface VideoClipModalProps {
   onClose: (resumeAtSec: number) => void;
   onSelectCandidate: (index: number) => void;
   onCandidateError: (failedRef: string) => void;
+  onRetry?: () => void;
   onPrevTrack: () => void;
   onNextTrack: () => void;
   onToggleLike: (track: Track) => void;
@@ -53,6 +54,7 @@ export const VideoClipModal: React.FC<VideoClipModalProps> = React.memo(({
   onClose,
   onSelectCandidate,
   onCandidateError,
+  onRetry,
   onPrevTrack,
   onNextTrack,
   onToggleLike,
@@ -110,20 +112,34 @@ export const VideoClipModal: React.FC<VideoClipModalProps> = React.memo(({
 
         const startAt = Math.max(0, Math.floor(initialStartSecRef.current || 0));
 
+        const nativeApk = isNativeAndroidApk();
+        const safeOrigin =
+          typeof window !== 'undefined' &&
+          (window.location.protocol === 'https:' || window.location.protocol === 'http:') &&
+          window.location.hostname !== 'localhost'
+            ? window.location.origin
+            : undefined;
+
+        const playerVars: Record<string, string | number> = {
+          autoplay: 1,
+          controls: 1,
+          fs: 1,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          start: startAt,
+        };
+        if (safeOrigin) {
+          playerVars.origin = safeOrigin;
+        } else if (nativeApk) {
+          playerVars.widget_referrer = 'https://riandiahmad11-sudo.github.io/Musicfy/';
+        }
+
         const player = new YT.Player(mountNode, {
           width: '100%',
           height: '100%',
           videoId: activeVideoId,
-          playerVars: {
-            autoplay: 1,
-            controls: 1,
-            fs: 1,
-            modestbranding: 1,
-            playsinline: 1,
-            rel: 0,
-            start: startAt,
-            origin: window.location.origin,
-          },
+          playerVars,
           events: {
             onReady: (ev) => {
               if (!mounted) {
@@ -141,6 +157,7 @@ export const VideoClipModal: React.FC<VideoClipModalProps> = React.memo(({
                   iframe.style.height = '100%';
                   iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
                   iframe.setAttribute('allowfullscreen', 'true');
+                  iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
                 }
                 if (startAt > 0 && typeof ev.target.seekTo === 'function') {
                   ev.target.seekTo(startAt, true);
@@ -318,13 +335,24 @@ export const VideoClipModal: React.FC<VideoClipModalProps> = React.memo(({
               <p className="text-xs text-neutral-400 max-w-md">
                 Tidak ada video pengganti yang ditampilkan agar tetap menjaga keaslian lagu. Anda tetap dapat mendengarkan audio original atau membuka lirik sinkron.
               </p>
-              <button
-                type="button"
-                onClick={handleCloseModal}
-                className="px-4 py-2 rounded-lg bg-[#FF5A00] hover:bg-[#E04F00] text-white text-xs font-semibold cursor-pointer"
-              >
-                Kembali ke Pemutar Audio
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {onRetry && (
+                  <button
+                    type="button"
+                    onClick={onRetry}
+                    className="px-4 py-2 rounded-lg border border-neutral-700 hover:border-[#FF5A00] text-neutral-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Coba Muat Ulang
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  className="px-4 py-2 rounded-lg bg-[#FF5A00] hover:bg-[#E04F00] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Kembali ke Pemutar Audio
+                </button>
+              </div>
             </div>
           ) : (
             <div ref={playerContainerRef} className="w-full h-full" />

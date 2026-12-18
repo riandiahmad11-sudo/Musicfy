@@ -61,10 +61,44 @@ function getRemotePublicWebBase(): string {
   return raw.endsWith('/') ? raw : `${raw}/`;
 }
 
-export const CURRENT_APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0';
-export const CURRENT_APP_BUILD_ID =
-  typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : CURRENT_APP_VERSION;
+function getInstalledNativeVersion(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.MusicfyNativeBg?.getAppVersionName?.();
+    const cleaned = typeof raw === 'string' ? raw.trim().replace(/^v/i, '') : '';
+    return cleaned || null;
+  } catch {
+    return null;
+  }
+}
+
+function getInstalledNativeBuildCode(): number | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const code = window.MusicfyNativeBg?.getAppVersionCode?.();
+    return typeof code === 'number' && Number.isFinite(code) && code > 0 ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+const BUNDLED_APP_VERSION =
+  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.0').replace(/^v/i, '');
+
+function resolveEffectiveVersion(): string {
+  const nativeVer = getInstalledNativeVersion();
+  if (nativeVer && compareSemver(nativeVer, BUNDLED_APP_VERSION) >= 0) {
+    return nativeVer;
+  }
+  return BUNDLED_APP_VERSION;
+}
+
+export const CURRENT_APP_VERSION = resolveEffectiveVersion();
+export const CURRENT_APP_BUILD_ID = (() => {
+  const baseBuild = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : CURRENT_APP_VERSION;
+  const nativeCode = getInstalledNativeBuildCode();
+  return nativeCode && isNativeAndroidApk() ? `${baseBuild} · #${nativeCode}` : baseBuild;
+})();
 export const CURRENT_APP_RELEASE_NOTES =
   typeof __APP_RELEASE_NOTES__ !== 'undefined'
     ? __APP_RELEASE_NOTES__
@@ -75,6 +109,16 @@ const LAST_SEEN_BUILD_KEY = 'musicfy_last_seen_app_build';
 const UPDATE_DISMISS_UNTIL_KEY = 'musicfy_update_dismiss_until';
 const APPLIED_UPDATE_BUILD_KEY = 'musicfy_applied_update_build';
 const PENDING_JUST_UPDATED_KEY = 'musicfy_pending_just_updated';
+
+async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 4500): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 /**
  * Menghitung timestamp jam 06:00 lokal berikutnya.
@@ -108,7 +152,19 @@ function readDismissUntilMs(): number | null {
 
 function readAppliedBuildId(): string | null {
   try {
-    return localStorage.getItem(APPLIED_UPDATE_BUILD_KEY);
+    const raw = localStorage.getItem(APPLIED_UPDATE_BUILD_KEY);
+    if (!raw) return null;
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw) as { id?: string; at?: number };
+      if (!parsed.id) return null;
+      // Expire suppression after 10 minutes in case reload served a cached SW bundle
+      if (parsed.at && Date.now() - parsed.at > 10 * 60 * 1000) {
+        localStorage.removeItem(APPLIED_UPDATE_BUILD_KEY);
+        return null;
+      }
+      return parsed.id;
+    }
+    return raw;
   } catch {
     return null;
   }
@@ -269,36 +325,35 @@ export function useAppVersionUpdater() {
     const nativeApk = isNativeAndroidApk();
 
     if (nativeApk) {
-      let pagesInfo: RemoteVersionInfo | null = null;
-      let githubInfo: RemoteVersionInfo | null = null;
-
-      await Promise.all([
-        fetch(`${getRemotePublicWebBase()}version.json?t=${Date.now()}`, {
+      const results = await Promise.all([
+        fetchWithTimeout(`${getRemotePublicWebBase()}version.json?t=${Date.now()}`, {
           cache: 'no-store',
         })
-          .then(async (res) => {
-            if (!res.ok) return;
+          .then(async (res): Promise<RemoteVersionInfo | null> => {
+            if (!res.ok) return null;
             const data = (await res.json()) as Partial<RemoteVersionInfo>;
             if (data && typeof data.version === 'string' && data.version.trim()) {
-              pagesInfo = {
+              return {
                 version: data.version.trim().replace(/^v/i, ''),
                 buildId:
                   typeof data.buildId === 'string' && data.buildId.trim()
                     ? data.buildId.trim()
-                    : data.version.trim(),
+                    : data.version.trim().replace(/^v/i, ''),
                 releasedAt: typeof data.releasedAt === 'string' ? data.releasedAt : undefined,
                 notes: typeof data.notes === 'string' && data.notes.trim() ? data.notes.trim() : undefined,
                 downloadUrl: 'https://github.com/riandiahmad11-sudo/Musicfy/releases/latest',
                 isApkUpdate: true,
               };
             }
+            return null;
           })
-          .catch(() => {}),
-        fetch('https://api.github.com/repos/riandiahmad11-sudo/Musicfy/releases/latest', {
+          .catch((): RemoteVersionInfo | null => null),
+        fetchWithTimeout('https://api.github.com/repos/riandiahmad11-sudo/Musicfy/releases/latest', {
           headers: { Accept: 'application/vnd.github+json' },
+          cache: 'no-store',
         })
-          .then(async (res) => {
-            if (!res.ok) return;
+          .then(async (res): Promise<RemoteVersionInfo | null> => {
+            if (!res.ok) return null;
             const rel = (await res.json()) as {
               tag_name?: string;
               body?: string;
@@ -307,9 +362,9 @@ export function useAppVersionUpdater() {
               assets?: Array<{ name?: string; browser_download_url?: string }>;
             };
             const tag = (rel.tag_name || '').trim().replace(/^v/i, '');
-            if (!tag) return;
+            if (!tag) return null;
             const apkAsset = rel.assets?.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
-            githubInfo = {
+            return {
               version: tag,
               buildId: tag,
               releasedAt: rel.published_at,
@@ -320,20 +375,44 @@ export function useAppVersionUpdater() {
               isApkUpdate: true,
             };
           })
-          .catch(() => {}),
+          .catch((): RemoteVersionInfo | null => null),
+        // Rate-limit-free GitHub Releases Atom feed fallback
+        fetchWithTimeout(`https://github.com/riandiahmad11-sudo/Musicfy/releases.atom?t=${Date.now()}`, {
+          cache: 'no-store',
+        })
+          .then(async (res): Promise<RemoteVersionInfo | null> => {
+            if (!res.ok) return null;
+            const xml = await res.text();
+            const entryMatch = xml.match(/<entry>([\s\S]*?)<\/entry>/i);
+            if (!entryMatch) return null;
+            const entryXml = entryMatch[1];
+            const tagMatch =
+              entryXml.match(/\/releases\/tag\/([^"<\s]+)/i) ||
+              entryXml.match(/<title>\s*([^<\n]+)\s*<\/title>/i);
+            const updatedMatch = entryXml.match(/<updated>([^<]+)<\/updated>/i);
+            const rawTag = (tagMatch?.[1] || '').trim().replace(/^v/i, '');
+            if (!rawTag || !/\d/.test(rawTag)) return null;
+            return {
+              version: rawTag,
+              buildId: rawTag,
+              releasedAt: updatedMatch?.[1]?.trim(),
+              notes: `Rilis APK terbaru v${rawTag} tersedia untuk diunduh.`,
+              downloadUrl: 'https://github.com/riandiahmad11-sudo/Musicfy/releases/latest',
+              isApkUpdate: true,
+            };
+          })
+          .catch((): RemoteVersionInfo | null => null),
       ]);
 
-      if (githubInfo && pagesInfo) {
-        return compareSemver((githubInfo as RemoteVersionInfo).version, (pagesInfo as RemoteVersionInfo).version) >= 0
-          ? githubInfo
-          : pagesInfo;
-      }
-      return githubInfo ?? pagesInfo;
+      const candidates = results.filter((item): item is RemoteVersionInfo => item !== null);
+      if (candidates.length === 0) return null;
+      candidates.sort((a, b) => compareSemver(b.version, a.version));
+      return candidates[0];
     }
 
     try {
       const versionUrl = `${import.meta.env.BASE_URL}version.json?t=${Date.now()}`;
-      const res = await fetch(versionUrl, {
+      const res = await fetchWithTimeout(versionUrl, {
         cache: 'no-store',
         headers: { 'Cache-Control': 'no-cache' },
       });
@@ -341,11 +420,11 @@ export function useAppVersionUpdater() {
       const data = (await res.json()) as Partial<RemoteVersionInfo>;
       if (!data || typeof data.version !== 'string') return null;
       return {
-        version: data.version.trim(),
+        version: data.version.trim().replace(/^v/i, ''),
         buildId:
           typeof data.buildId === 'string' && data.buildId.trim()
             ? data.buildId.trim()
-            : data.version.trim(),
+            : data.version.trim().replace(/^v/i, ''),
         releasedAt: typeof data.releasedAt === 'string' ? data.releasedAt : undefined,
         notes: typeof data.notes === 'string' && data.notes.trim() ? data.notes.trim() : undefined,
       };
@@ -563,7 +642,10 @@ export function useAppVersionUpdater() {
     try {
       if (targetUpdate) {
         try {
-          localStorage.setItem(APPLIED_UPDATE_BUILD_KEY, targetUpdate.nextBuildId);
+          localStorage.setItem(
+            APPLIED_UPDATE_BUILD_KEY,
+            JSON.stringify({ id: targetUpdate.nextBuildId, at: Date.now() })
+          );
           localStorage.setItem(
             PENDING_JUST_UPDATED_KEY,
             JSON.stringify({

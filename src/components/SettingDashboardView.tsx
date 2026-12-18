@@ -34,6 +34,11 @@ import { ARTISTS, COVER_VIRAL, TRACKS } from '../data/catalog';
 import { MusicSource, Track } from '../types';
 import { formatTimeSec } from '../utils/offlineStorage';
 import { cloakArtworkUrl, cloakAudioUrl } from '../utils/mediaCloak';
+import {
+  fetchArtistDiscographyClient,
+  searchMusicCatalogClient,
+  suggestMusicClient,
+} from '../utils/mediaResolverClient';
 
 export interface ScheduledRecommendation {
   id: string;
@@ -558,13 +563,9 @@ export const SettingDashboardView: React.FC<SettingDashboardViewProps> = ({
     setSuggestLoading(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(`/api/dsp/suggest?q=${encodeURIComponent(clean)}&country=ID`, {
-          signal: controller.signal,
-        });
-        if (!res.ok) return;
-        const data = (await res.json()) as { suggestions?: SearchSuggestion[] };
-        if (Array.isArray(data.suggestions)) {
-          setRemoteSuggestions(data.suggestions);
+        const list = await suggestMusicClient(clean, controller.signal);
+        if (!controller.signal.aborted) {
+          setRemoteSuggestions(list);
         }
       } catch {
         // ignore abort or transient errors
@@ -599,18 +600,17 @@ export const SettingDashboardView: React.FC<SettingDashboardViewProps> = ({
     setSelectedArtistView({ ...artist, totalTracks: artist.totalTracks ?? 0 });
     setArtistLoading(true);
     try {
-      const params = new URLSearchParams({ country: 'ID' });
-      if (artist.artistRef) params.set('artistRef', artist.artistRef);
-      if (artist.artistName) params.set('name', artist.artistName);
-      const res = await fetch(`/api/dsp/artist?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal memuat lagu artis/band.');
-      }
-      const mapped = deduplicateTrackList(((data.tracks ?? []) as ServerTrackPayload[]).map(mapServerItemToTrack));
+      const data = await fetchArtistDiscographyClient({
+        artistRef: artist.artistRef,
+        artistName: artist.artistName,
+        genre: artist.genre,
+      });
+      const mapped = deduplicateTrackList(
+        ((data.tracks ?? []) as unknown as ServerTrackPayload[]).map(mapServerItemToTrack)
+      );
       setArtistTracks(mapped);
       setSelectedArtistView({
-        artistRef: data.artist?.artistRef ?? artist.artistRef,
+        artistRef: artist.artistRef,
         artistName: data.artist?.artistName || artist.artistName,
         genre: data.artist?.genre || artist.genre,
         artworkUrl: cloakArtworkUrl(data.artist?.artworkUrl) || artist.artworkUrl,
@@ -631,14 +631,19 @@ export const SettingDashboardView: React.FC<SettingDashboardViewProps> = ({
     setSearchLoading(true);
     setSearchError(null);
     try {
-      const res = await fetch(`/api/dsp/search?q=${encodeURIComponent(clean)}&country=ID`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal mencari lagu.');
-      }
-      const mapped = deduplicateTrackList(((data.tracks ?? []) as ServerTrackPayload[]).map(mapServerItemToTrack));
+      const data = await searchMusicCatalogClient(clean, 'ID');
+      const mapped = deduplicateTrackList(
+        ((data.tracks ?? []) as unknown as ServerTrackPayload[]).map(mapServerItemToTrack)
+      );
       setSearchResults(mapped);
-      setMatchedArtists(Array.isArray(data.matchedArtists) ? data.matchedArtists : []);
+      setMatchedArtists(
+        (data.matchedArtists ?? []).map((a) => ({
+          artistRef: a.artistRef,
+          artistName: a.artistName,
+          genre: a.genre || 'Musik',
+          artworkUrl: a.artworkUrl,
+        }))
+      );
 
       if (autoSelectFirstSong && mapped.length > 0) {
         const best = mapped[0];
