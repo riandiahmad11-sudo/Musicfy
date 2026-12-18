@@ -1,4 +1,4 @@
-import { Album, PodcastEpisode, PodcastShow, Track } from '../types';
+import { Album, AudioQuality, PodcastEpisode, PodcastShow, Track } from '../types';
 import {
   cloakArtworkUrl,
   cloakAudioUrl,
@@ -8,6 +8,7 @@ import {
   decodeOpaqueToken,
   hasBackendApiProxy,
   hashShortId,
+  isNativeAndroidApk,
   isValidMediaId,
 } from './mediaCloak';
 
@@ -67,9 +68,18 @@ const pendingNativeAudioStreams = new Map<
   string,
   (res: DirectAudioStreamResult | null) => void
 >();
+const pendingNativeDownloads = new Map<
+  string,
+  {
+    chunks: Uint8Array[];
+    resolve: (blob: Blob | null) => void;
+    timer: number;
+  }
+>();
 
 let nativeResolveListenerAttached = false;
 let nativeAudioStreamListenerAttached = false;
+let nativeDownloadListenerAttached = false;
 
 function ensureNativeResolveListener(): void {
   if (nativeResolveListenerAttached || typeof window === 'undefined') return;
@@ -115,6 +125,52 @@ function ensureNativeAudioStreamListener(): void {
       } else {
         resolver(null);
       }
+    }
+  });
+}
+
+function decodeBase64Slice(b64: string): Uint8Array {
+  const bin = window.atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function ensureNativeDownloadListener(): void {
+  if (nativeDownloadListenerAttached || typeof window === 'undefined') return;
+  nativeDownloadListenerAttached = true;
+
+  window.addEventListener('musicfy-native-audio-download-chunk', (event: Event) => {
+    const detail = (event as CustomEvent<{ requestId?: string; chunk?: string }>).detail;
+    if (!detail?.requestId || !detail.chunk) return;
+    const entry = pendingNativeDownloads.get(detail.requestId);
+    if (!entry) return;
+    try {
+      entry.chunks.push(decodeBase64Slice(detail.chunk));
+    } catch {
+      window.clearTimeout(entry.timer);
+      pendingNativeDownloads.delete(detail.requestId);
+      entry.resolve(null);
+    }
+  });
+
+  window.addEventListener('musicfy-native-audio-download-done', (event: Event) => {
+    const detail = (
+      event as CustomEvent<{ requestId?: string; ok?: boolean; mimeType?: string }>
+    ).detail;
+    if (!detail?.requestId) return;
+    const entry = pendingNativeDownloads.get(detail.requestId);
+    if (!entry) return;
+    window.clearTimeout(entry.timer);
+    pendingNativeDownloads.delete(detail.requestId);
+    if (detail.ok && entry.chunks.length > 0) {
+      const mime = detail.mimeType || 'audio/mp4';
+      const parts: BlobPart[] = entry.chunks.map((c) => new Uint8Array(c));
+      entry.resolve(new Blob(parts, { type: mime }));
+    } else {
+      entry.resolve(null);
     }
   });
 }
@@ -413,6 +469,138 @@ export async function resolveDirectAudioStreamClient(videoIdOrRef: string): Prom
     }
   } catch {
     // ignore
+  }
+
+  return null;
+}
+
+async function downloadViaNativeAndroidBridge(
+  videoId: string,
+  quality: AudioQuality
+): Promise<Blob | null> {
+  const bridge = typeof window !== 'undefined' ? window.MusicfyNativeBg : undefined;
+  if (!bridge?.downloadAudioOfflineAsync || !isValidMediaId(videoId)) return null;
+
+  ensureNativeDownloadListener();
+  const requestId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      pendingNativeDownloads.delete(requestId);
+      resolve(null);
+    }, 35000);
+
+    pendingNativeDownloads.set(requestId, {
+      chunks: [],
+      resolve,
+      timer,
+    });
+
+    try {
+      bridge.downloadAudioOfflineAsync!(requestId, videoId, quality);
+    } catch {
+      window.clearTimeout(timer);
+      pendingNativeDownloads.delete(requestId);
+      resolve(null);
+    }
+  });
+}
+
+export async function downloadFullTrackOfflineBlob(
+  track: Track,
+  quality: AudioQuality = 'lossless'
+): Promise<Blob | null> {
+  const candidateRefs: string[] = [];
+  if (track.mediaRef && decodeMediaRef(track.mediaRef)) {
+    candidateRefs.push(track.mediaRef);
+  }
+
+  if (candidateRefs.length === 0) {
+    const resolved = await resolveFullTrackCandidates(`${track.title} ${track.artist}`, {
+      durationSec: track.durationSec,
+    }).catch(() => null);
+    if (resolved) {
+      for (const c of resolved.candidates ?? []) {
+        if (c?.ref && !candidateRefs.includes(c.ref)) {
+          candidateRefs.push(c.ref);
+        }
+      }
+      if (resolved.mediaRef && !candidateRefs.includes(resolved.mediaRef)) {
+        candidateRefs.unshift(resolved.mediaRef);
+      }
+    }
+  }
+
+  const candidateVideoIds = candidateRefs
+    .map((ref) => decodeMediaRef(ref))
+    .filter((id): id is string => Boolean(id));
+
+  // 1. Native Android APK direct Java InnerTube downloader (CORS-free, full audio)
+  if (isNativeAndroidApk() && window.MusicfyNativeBg?.downloadAudioOfflineAsync) {
+    for (const vid of candidateVideoIds.slice(0, 2)) {
+      const nativeBlob = await downloadViaNativeAndroidBridge(vid, quality);
+      if (nativeBlob && nativeBlob.size > 16384) {
+        return nativeBlob;
+      }
+    }
+  }
+
+  // 2. Express Full-Stack backend proxy endpoint (when running on Node/AI Studio server)
+  if (hasBackendApiProxy()) {
+    try {
+      const qs = new URLSearchParams({
+        q: `${track.title} ${track.artist}`,
+        duration: String(Math.round(track.durationSec || 0)),
+        quality,
+      });
+      if (candidateRefs[0]) {
+        qs.set('ref', candidateRefs[0]);
+      }
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 40000);
+      try {
+        const res = await fetch(getApiEndpointUrl(`/api/dsp/offline-download?${qs.toString()}`), {
+          credentials: 'same-origin',
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (!ct.includes('text/html') && !ct.includes('application/json')) {
+            const blob = await res.blob();
+            if (blob.size > 16384) {
+              return blob;
+            }
+          }
+        }
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch {
+      // fall through to direct CORS mirror attempt
+    }
+  }
+
+  // 3. Direct CORS stream fallback (works with CORS-enabled Piped hosts on Web/PWA)
+  for (const vid of candidateVideoIds.slice(0, 2)) {
+    const direct = await resolveDirectAudioStreamClient(vid).catch(() => null);
+    if (!direct?.url) continue;
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 25000);
+      try {
+        const res = await fetch(direct.url, { signal: controller.signal });
+        if (res.ok) {
+          const blob = await res.blob();
+          if (blob.size > 16384) {
+            return blob;
+          }
+        }
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch {
+      // try next candidate
+    }
   }
 
   return null;

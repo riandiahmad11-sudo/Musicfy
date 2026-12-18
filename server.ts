@@ -141,6 +141,7 @@ async function startServer() {
     const isMediaProxyRoute =
       req.path === '/media/art' ||
       req.path === '/media/stream' ||
+      req.path === '/dsp/offline-download' ||
       req.path === '/podcast/stream' ||
       req.path.startsWith('/musician/stream/') ||
       req.path.startsWith('/musician/cover/');
@@ -2713,6 +2714,213 @@ async function startServer() {
   app.get('/api/media/stream', handleStreamProxy);
   app.get('/api/dsp/proxy', handleStreamProxy);
 
+  // Full-Song Offline Download Endpoint (extracts direct audio/mp4 or audio/webm stream for verified mediaRef/query)
+  app.get('/api/dsp/offline-download', async (req, res) => {
+    try {
+      const refParam = sanitizeQueryParam(req.query.ref, 120);
+      const qParam = sanitizeQueryParam(req.query.q, 140);
+      const durationParam = Number(req.query.duration ?? 0) || undefined;
+      const qualityParam = sanitizeQueryParam(req.query.quality, 20).toLowerCase();
+      const preferStandard = qualityParam === 'standard';
+
+      const candidateIds: string[] = [];
+      const decodedRef = refParam ? decodeMediaRef(refParam) : null;
+      if (decodedRef && isValidYtVideoId(decodedRef)) {
+        candidateIds.push(decodedRef);
+      }
+      if (qParam) {
+        const matches = await searchYoutubeFullTracks(qParam, 4, undefined, durationParam).catch(() => []);
+        for (const m of matches) {
+          if (isValidYtVideoId(m.videoId) && !candidateIds.includes(m.videoId)) {
+            candidateIds.push(m.videoId);
+          }
+        }
+      }
+
+      if (candidateIds.length === 0) {
+        return res.status(404).json({ error: 'Sumber lagu penuh untuk unduhan offline tidak ditemukan.' });
+      }
+
+      const clients = [
+        {
+          name: 'IOS',
+          version: '19.29.1',
+          ua: 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)',
+          isIos: true,
+        },
+        {
+          name: 'ANDROID_VR',
+          version: '1.60.19',
+          ua: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1)',
+          isIos: false,
+        },
+        {
+          name: 'ANDROID',
+          version: '19.29.37',
+          ua: 'com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip',
+          isIos: false,
+        },
+      ] as const;
+
+      const MAX_OFFLINE_AUDIO_BYTES = 24 * 1024 * 1024;
+
+      const pickAudioFormat = (
+        formats: Array<{ url?: string; mimeType?: string; bitrate?: number }>
+      ) => {
+        let bestUrl = '';
+        let bestMime = 'audio/mp4';
+        let bestScore = -Infinity;
+        for (const fmt of formats) {
+          if (!fmt?.url || typeof fmt.url !== 'string') continue;
+          const mime = String(fmt.mimeType || '').toLowerCase();
+          if (!mime.startsWith('audio/')) continue;
+          const bitrate = Number(fmt.bitrate || 0);
+          const mp4Bonus = mime.includes('audio/mp4') ? 1_000_000 : 0;
+          const qScore = preferStandard
+            ? bitrate > 0 && bitrate <= 145_000
+              ? 500_000 + bitrate
+              : Math.max(0, 300_000 - bitrate)
+            : bitrate;
+          const score = mp4Bonus + qScore;
+          if (score > bestScore) {
+            bestScore = score;
+            bestUrl = fmt.url;
+            bestMime = mime.split(';')[0].trim() || 'audio/mp4';
+          }
+        }
+        return bestUrl ? { url: bestUrl, mimeType: bestMime } : null;
+      };
+
+      const fetchAudioBuffer = async (targetUrl: string, ua: string, allowedHosts: 'googlevideo' | 'any_https') => {
+        let parsed: URL;
+        try {
+          parsed = new URL(targetUrl);
+        } catch {
+          return null;
+        }
+        if (parsed.protocol !== 'https:') return null;
+        const host = parsed.hostname.toLowerCase();
+        if (allowedHosts === 'googlevideo') {
+          if (host !== 'googlevideo.com' && !host.endsWith('.googlevideo.com')) return null;
+        } else {
+          if (
+            host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host === '::1' ||
+            host.startsWith('10.') ||
+            host.startsWith('192.168.') ||
+            /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+          ) {
+            return null;
+          }
+        }
+
+        const upstream = await fetchWithTimeout(
+          parsed.toString(),
+          { headers: { 'User-Agent': ua }, redirect: 'follow' },
+          25000
+        );
+        if (!upstream.ok) return null;
+        const contentLen = Number(upstream.headers.get('content-length') ?? 0);
+        if (Number.isFinite(contentLen) && contentLen > MAX_OFFLINE_AUDIO_BYTES) return null;
+        const ct = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (ct && !ct.startsWith('audio/') && !ct.startsWith('video/mp4') && ct !== 'application/octet-stream') {
+          return null;
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.byteLength < 16384 || buf.byteLength > MAX_OFFLINE_AUDIO_BYTES) return null;
+        return { buffer: buf, contentType: ct.startsWith('audio/') ? ct : 'audio/mp4' };
+      };
+
+      for (const vid of candidateIds.slice(0, 3)) {
+        for (const cli of clients) {
+          try {
+            const clientCtx = cli.isIos
+              ? {
+                  clientName: cli.name,
+                  clientVersion: cli.version,
+                  hl: 'id',
+                  gl: 'ID',
+                  deviceMake: 'Apple',
+                  deviceModel: 'iPhone16,2',
+                  osName: 'iPhone',
+                  osVersion: '17.5.1.21F90',
+                }
+              : {
+                  clientName: cli.name,
+                  clientVersion: cli.version,
+                  hl: 'id',
+                  gl: 'ID',
+                  androidSdkVersion: 34,
+                };
+            const playerRes = await fetchWithTimeout(
+              'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'User-Agent': cli.ua,
+                },
+                body: JSON.stringify({
+                  context: { client: clientCtx },
+                  videoId: vid,
+                  contentCheckOk: true,
+                  racyCheckOk: true,
+                }),
+              },
+              6000
+            );
+            if (!playerRes.ok) continue;
+            const playerData = (await playerRes.json()) as {
+              streamingData?: {
+                adaptiveFormats?: Array<{ url?: string; mimeType?: string; bitrate?: number }>;
+              };
+            };
+            const picked = pickAudioFormat(playerData.streamingData?.adaptiveFormats ?? []);
+            if (!picked) continue;
+            const downloaded = await fetchAudioBuffer(picked.url, cli.ua, 'googlevideo');
+            if (downloaded) {
+              res.setHeader('Content-Type', picked.mimeType || downloaded.contentType);
+              res.setHeader('Content-Security-Policy', "default-src 'none'");
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Cache-Control', 'private, max-age=1800');
+              return res.send(downloaded.buffer);
+            }
+          } catch {
+            // try next client
+          }
+        }
+
+        // Fallback via Piped API streams for this verified videoId
+        for (const host of ['https://pipedapi.kavin.rocks', 'https://api.piped.yt']) {
+          try {
+            const pRes = await fetchWithTimeout(`${host}/streams/${encodeURIComponent(vid)}`, {}, 5000);
+            if (!pRes.ok) continue;
+            const pJson = (await pRes.json()) as {
+              audioStreams?: Array<{ url?: string; mimeType?: string; bitrate?: number }>;
+            };
+            const picked = pickAudioFormat(pJson.audioStreams ?? []);
+            if (!picked) continue;
+            const downloaded = await fetchAudioBuffer(picked.url, 'Musicfy-Server/1.0', 'any_https');
+            if (downloaded) {
+              res.setHeader('Content-Type', picked.mimeType || downloaded.contentType);
+              res.setHeader('Content-Security-Policy', "default-src 'none'");
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Cache-Control', 'private, max-age=1800');
+              return res.send(downloaded.buffer);
+            }
+          } catch {
+            // try next host
+          }
+        }
+      }
+
+      return res.status(502).json({ error: 'Berkas audio penuh belum dapat diambil dari penyedia saat ini.' });
+    } catch {
+      return res.status(500).json({ error: 'Gagal memproses unduhan audio offline.' });
+    }
+  });
+
   // High-Precision Millisecond Synced Lyrics Endpoint (LRCLIB)
   app.get('/api/lyrics', async (req, res) => {
     try {
@@ -2742,20 +2950,25 @@ async function startServer() {
       }
 
       const fetchSearch = async (url: string): Promise<LrcLibItem[]> => {
-        const r = await fetchWithTimeout(url, { headers: { 'User-Agent': 'Musicfy/1.0' } }, 6000);
-        if (!r.ok) return [];
-        const json = await r.json();
-        return Array.isArray(json) ? json : [];
+        try {
+          const r = await fetchWithTimeout(url, { headers: { 'User-Agent': 'Musicfy/1.0' } }, 3500);
+          if (!r.ok) return [];
+          const json = await r.json();
+          return Array.isArray(json) ? json : [];
+        } catch {
+          return [];
+        }
       };
 
-      let candidates = await fetchSearch(
-        `https://lrclib.net/api/search?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}`
-      );
-      if (candidates.length === 0) {
-        candidates = await fetchSearch(
+      const [exactCandidates, queryCandidates] = await Promise.all([
+        fetchSearch(
+          `https://lrclib.net/api/search?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}`
+        ),
+        fetchSearch(
           `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`)}`
-        );
-      }
+        ),
+      ]);
+      const candidates = exactCandidates.length > 0 ? exactCandidates : queryCandidates;
 
       const syncedCandidates = candidates.filter((c) => Boolean(c.syncedLyrics));
       let chosen: LrcLibItem | undefined;
@@ -2827,7 +3040,10 @@ async function startServer() {
       lyricsCache.set(lyricsCacheKey, payload);
       return res.json(payload);
     } catch (error) {
-      console.error('Lyrics Fetch Error:', error);
+      const errName = error instanceof Error ? error.name : '';
+      if (errName !== 'TimeoutError' && errName !== 'AbortError') {
+        console.error('Lyrics Fetch Error:', error);
+      }
       return res.json({ lines: [], synced: false });
     }
   });

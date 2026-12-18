@@ -634,8 +634,6 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
               )}
             </button>
 
-            <AudioSpectrumVisualizer isPlaying={isPlaying} barCount={6} height={18} className="hidden xl:flex" />
-
             <button
               type="button"
               onClick={onNext}
@@ -820,6 +818,13 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
               }}
             />
           </div>
+
+          <AudioSpectrumVisualizer
+            isPlaying={isPlaying}
+            barCount={6}
+            height={18}
+            className="hidden lg:flex pl-1.5 shrink-0"
+          />
         </div>
       </div>
     </footer>

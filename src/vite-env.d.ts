@@ -30,6 +30,7 @@ interface MusicfyNativeBgBridge {
     rawQuery: boolean
   ) => void;
   resolveAudioStreamAsync?: (requestId: string, videoId: string) => void;
+  downloadAudioOfflineAsync?: (requestId: string, videoId: string, quality: string) => void;
 }
 
 interface Window {

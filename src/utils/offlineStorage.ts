@@ -1,6 +1,7 @@
 import { AudioQuality, Track } from '../types';
 import { renderTrackWavBlob } from './audioSynth';
 import { cloakAudioUrl } from './mediaCloak';
+import { downloadFullTrackOfflineBlob } from './mediaResolverClient';
 
 const DB_NAME = 'musicfy_offline_db';
 const DB_VERSION = 2;
@@ -131,9 +132,12 @@ export async function saveTrackOffline(
     if (track.source === 'musicfy_ai') {
       audioBlob = renderTrackWavBlob(track, quality);
     } else {
-      throw new Error(
-        `Lagu "${track.title}" hanya mendukung streaming penuh secara online dan tidak memiliki berkas unduhan offline.`
-      );
+      audioBlob = await downloadFullTrackOfflineBlob(track, quality);
+      if (!audioBlob) {
+        throw new Error(
+          `Gagal mengunduh "${track.title}" untuk mode offline. Pastikan koneksi internet aktif lalu coba lagi.`
+        );
+      }
     }
   }
   const uid = ownerUid || 'guest';

@@ -529,6 +529,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -541,6 +542,8 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -953,6 +956,92 @@ public class MainActivity extends BridgeActivity {
                 });
             });
         }
+
+        @JavascriptInterface
+        public void downloadAudioOfflineAsync(
+            final String requestId,
+            final String videoId,
+            final String quality
+        ) {
+            mediaExecutor.execute(() -> {
+                String safeReqId = requestId != null ? requestId : "";
+                boolean preferStandard = "standard".equalsIgnoreCase(quality);
+                String outMime = "audio/mp4";
+                byte[] downloaded = null;
+
+                try {
+                    String cleanId = videoId != null ? videoId.trim() : "";
+                    if (!cleanId.isEmpty()) {
+                        String[][] clients = new String[][] {
+                            { "IOS", "19.29.1", "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)", "1" },
+                            { "ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1)", "0" },
+                            { "ANDROID", "19.29.37", "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip", "0" }
+                        };
+
+                        for (String[] cli : clients) {
+                            JSONObject info = queryInnerTubeAudioFormatEx(
+                                cleanId,
+                                cli[0],
+                                cli[1],
+                                cli[2],
+                                "1".equals(cli[3]),
+                                preferStandard
+                            );
+                            if (info == null) continue;
+                            String streamUrl = info.optString("url", "");
+                            if (!streamUrl.startsWith("https://")) continue;
+
+                            byte[] bytes = downloadAudioBytes(streamUrl, cli[2], 22 * 1024 * 1024);
+                            if (bytes != null && bytes.length > 16384) {
+                                downloaded = bytes;
+                                String rawMime = info.optString("mimeType", "audio/mp4");
+                                int semi = rawMime.indexOf(';');
+                                outMime = (semi > 0 ? rawMime.substring(0, semi) : rawMime).trim();
+                                if (outMime.isEmpty()) outMime = "audio/mp4";
+                                break;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+
+                if (downloaded != null && downloaded.length > 0) {
+                    String fullB64 = Base64.encodeToString(downloaded, Base64.NO_WRAP);
+                    int sliceSize = 262144;
+                    int totalLen = fullB64.length();
+                    for (int pos = 0; pos < totalLen; pos += sliceSize) {
+                        final String chunk = fullB64.substring(pos, Math.min(totalLen, pos + sliceSize));
+                        runOnUiThread(() -> {
+                            if (getBridge() == null || getBridge().getWebView() == null) return;
+                            String js = "window.dispatchEvent(new CustomEvent('musicfy-native-audio-download-chunk', { detail: { requestId: "
+                                + JSONObject.quote(safeReqId)
+                                + ", chunk: " + JSONObject.quote(chunk)
+                                + " } }));";
+                            getBridge().getWebView().evaluateJavascript(js, null);
+                        });
+                    }
+                    final String finalMime = outMime;
+                    final int finalSize = downloaded.length;
+                    runOnUiThread(() -> {
+                        if (getBridge() == null || getBridge().getWebView() == null) return;
+                        String js = "window.dispatchEvent(new CustomEvent('musicfy-native-audio-download-done', { detail: { requestId: "
+                            + JSONObject.quote(safeReqId)
+                            + ", ok: true, mimeType: " + JSONObject.quote(finalMime)
+                            + ", sizeBytes: " + finalSize
+                            + " } }));";
+                        getBridge().getWebView().evaluateJavascript(js, null);
+                    });
+                } else {
+                    runOnUiThread(() -> {
+                        if (getBridge() == null || getBridge().getWebView() == null) return;
+                        String js = "window.dispatchEvent(new CustomEvent('musicfy-native-audio-download-done', { detail: { requestId: "
+                            + JSONObject.quote(safeReqId)
+                            + ", ok: false } }));";
+                        getBridge().getWebView().evaluateJavascript(js, null);
+                    });
+                }
+            });
+        }
     }
 
     private List<JSONObject> fetchYtCandidates(
@@ -1209,6 +1298,17 @@ public class MainActivity extends BridgeActivity {
         String userAgent,
         boolean includeIosDevice
     ) {
+        return queryInnerTubeAudioFormatEx(videoId, clientName, clientVersion, userAgent, includeIosDevice, false);
+    }
+
+    private JSONObject queryInnerTubeAudioFormatEx(
+        String videoId,
+        String clientName,
+        String clientVersion,
+        String userAgent,
+        boolean includeIosDevice,
+        boolean preferStandardBitrate
+    ) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
@@ -1266,7 +1366,7 @@ public class MainActivity extends BridgeActivity {
 
             String bestUrl = "";
             String bestMime = "";
-            int bestScore = -1;
+            int bestScore = Integer.MIN_VALUE;
             int durationSec = 0;
 
             for (int i = 0; i < adaptive.length(); i++) {
@@ -1278,7 +1378,11 @@ public class MainActivity extends BridgeActivity {
                 if (!mime.startsWith("audio/")) continue;
 
                 int bitrate = fmt.optInt("bitrate", 0);
-                int score = mime.contains("audio/mp4") ? 1000000 + bitrate : bitrate;
+                int mp4Bonus = mime.contains("audio/mp4") ? 1000000 : 0;
+                int qualityScore = preferStandardBitrate
+                    ? (bitrate > 0 && bitrate <= 145000 ? 500000 + bitrate : Math.max(0, 300000 - bitrate))
+                    : bitrate;
+                int score = mp4Bonus + qualityScore;
                 if (score > bestScore) {
                     bestScore = score;
                     bestUrl = directUrl;
@@ -1302,6 +1406,46 @@ public class MainActivity extends BridgeActivity {
             if (conn != null) conn.disconnect();
         }
         return null;
+    }
+
+    private byte[] downloadAudioBytes(String streamUrl, String userAgent, int maxBytes) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(streamUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(25000);
+            if (userAgent != null && !userAgent.isEmpty()) {
+                conn.setRequestProperty("User-Agent", userAgent);
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+
+            int contentLen = conn.getContentLength();
+            if (contentLen > maxBytes) return null;
+
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(
+                contentLen > 0 && contentLen <= maxBytes ? contentLen : 1024 * 1024
+            );
+            byte[] buf = new byte[32768];
+            int total = 0;
+            try (InputStream is = conn.getInputStream()) {
+                int read;
+                while ((read = is.read(buf)) != -1) {
+                    total += read;
+                    if (total > maxBytes) {
+                        return null;
+                    }
+                    baos.write(buf, 0, read);
+                }
+            }
+            return baos.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private String extractRunsText(JSONObject obj) {

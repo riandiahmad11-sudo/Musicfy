@@ -1731,8 +1731,10 @@ export default function App() {
       }
 
       let blob: Blob | null = null;
-      if (offlineMode || isPodcastTrack || isMusicianTrack || track.source === 'musicfy_ai') {
-        if (offlineMode || offlineIdSet.has(track.id)) {
+      const shouldCheckSavedOffline =
+        offlineMode || (typeof navigator !== 'undefined' && !navigator.onLine && offlineIdSet.has(track.id));
+      if (shouldCheckSavedOffline || isPodcastTrack || isMusicianTrack || track.source === 'musicfy_ai') {
+        if (shouldCheckSavedOffline || offlineIdSet.has(track.id)) {
           const offlineRec = await getOfflineTrack(track.id, activeUserUidRef.current);
           if (offlineRec) {
             const isLegacyPoisonedSynth =
@@ -2516,10 +2518,12 @@ export default function App() {
         return;
       }
 
-      // Only route to HTML5 audio immediately when playing Studio AI, Offline Mode, Podcasts, or Musician Uploads.
+      // Route to HTML5 audio immediately for Studio AI, Offline Mode (or device offline with saved file), Podcasts, or Musician Uploads.
+      const useOfflineSavedAudio =
+        offlineMode || (typeof navigator !== 'undefined' && !navigator.onLine && offlineIdSet.has(track.id));
       if (
         track.source === 'musicfy_ai' ||
-        offlineMode ||
+        useOfflineSavedAudio ||
         isPodcastStream ||
         isMusicianUploadTrack
       ) {
@@ -4250,6 +4254,7 @@ export default function App() {
 
   // --- Handlers: Offline, Likes, Genres, Follow Artists, Notifications, Playlists, AI Tracks ---
   const handleToggleOfflineSave = async (track: Track) => {
+    if (savingOfflineId === track.id) return;
     const ownerUid = activeUserUidRef.current || 'guest';
     if (offlineIdSet.has(track.id)) {
       await removeTrackOffline(track.id, ownerUid);

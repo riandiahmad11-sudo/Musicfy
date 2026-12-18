@@ -82,16 +82,17 @@ async function fetchDirectLrcLib(
   const cleanArtist = artist.split(/[,&]/)[0].trim() || artist;
 
   const queryUrl = async (url: string): Promise<LrcLibItem[]> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
     try {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 3500);
       const res = await fetch(url, { signal: controller.signal });
-      window.clearTimeout(timer);
       if (!res.ok) return [];
       const json = (await res.json()) as unknown;
       return Array.isArray(json) ? (json as LrcLibItem[]) : [];
     } catch {
       return [];
+    } finally {
+      window.clearTimeout(timer);
     }
   };
 
@@ -136,16 +137,15 @@ export async function fetchLyricsWithFallback(
   const targetDuration = Math.round(durationSec || 0);
 
   if (hasBackendApiProxy()) {
+    const params = new URLSearchParams({
+      title,
+      artist,
+      duration: String(targetDuration),
+    });
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
     try {
-      const params = new URLSearchParams({
-        title,
-        artist,
-        duration: String(targetDuration),
-      });
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 3500);
       const res = await fetch(`/api/lyrics?${params.toString()}`, { signal: controller.signal });
-      window.clearTimeout(timer);
       const cType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && cType.includes('application/json')) {
         const data = (await res.json()) as { lines?: LyricLine[]; synced?: boolean };
@@ -155,6 +155,8 @@ export async function fetchLyricsWithFallback(
       }
     } catch {
       // fall through to direct lrclib client query
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 
