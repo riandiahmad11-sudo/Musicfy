@@ -2059,7 +2059,7 @@ async function startServer() {
       title: (row.collectionName || row.trackName || 'Podcast').trim(),
       publisher: (row.artistName || 'Kreator Podcast').trim(),
       genre: genreLabel,
-      coverUrl: cloakArtworkUrl(rawArt) || '/assets/aistudio/cover_viral.png',
+      coverUrl: cloakArtworkUrl(rawArt) || '',
       episodeCount: row.trackCount || undefined,
       country: row.country || 'ID',
     };
@@ -2072,7 +2072,7 @@ async function startServer() {
     const epRawId = row.trackId ?? hashShortId(`${row.collectionId ?? ''}:${row.trackName ?? ''}:${row.releaseDate ?? ''}`);
     const epId = `ep_${hashShortId(String(epRawId))}`;
     const rawArt = row.artworkUrl600 || (row.artworkUrl100 ? row.artworkUrl100.replace('100x100', '600x600') : undefined);
-    const coverUrl = cloakArtworkUrl(rawArt) || fallbackShow?.coverUrl || '/assets/aistudio/cover_viral.png';
+    const coverUrl = cloakArtworkUrl(rawArt) || fallbackShow?.coverUrl || '';
     const rawStream = row.episodeUrl || row.previewUrl;
     const podRef =
       fallbackShow?.podcastRef ||
@@ -2373,7 +2373,7 @@ async function startServer() {
           title: fallbackTitle || 'Podcast',
           publisher: fallbackPublisher || 'Kreator Podcast',
           genre: 'Podcast',
-          coverUrl: '/assets/aistudio/cover_viral.png',
+          coverUrl: '',
         };
 
     const episodeRows = rows.filter(
@@ -2438,7 +2438,7 @@ async function startServer() {
               genre: show?.genre || 'Podcast',
               releaseDate: parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toISOString().slice(0, 10) : undefined,
               durationSec: durMatch ? parseRssDuration(durMatch[1]) : 1800,
-              coverUrl: show?.coverUrl || '/assets/aistudio/cover_viral.png',
+              coverUrl: show?.coverUrl || '',
               streamUrl: buildCloakedPodcastStreamUrl(epId, rawAudio, show?.podcastRef || podcastRef),
             };
           });
@@ -2627,7 +2627,17 @@ async function startServer() {
       ) {
         return res.status(403).end();
       }
-      const upstream = await fetchWithTimeout(parsed.toString(), { redirect: 'follow' }, 8000);
+      const upstream = await fetchWithTimeout(
+        parsed.toString(),
+        {
+          redirect: 'follow',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          },
+        },
+        8000
+      );
       if (!upstream.ok) {
         return res.status(502).end();
       }

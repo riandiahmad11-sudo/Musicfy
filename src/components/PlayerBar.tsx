@@ -23,9 +23,17 @@ import { formatTimeSec } from '../utils/offlineStorage';
 import { COVER_VIRAL } from '../data/catalog';
 import { AudioSpectrumVisualizer } from './AudioSpectrumVisualizer';
 
+const FALLBACK_COVER_DATA_URI =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FF5A00'/%3E%3Cstop offset='100%25' stop-color='%23181A22'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='120' height='120' rx='16' fill='url(%23g)'/%3E%3Ccircle cx='60' cy='60' r='24' fill='none' stroke='%23ffffff' stroke-opacity='0.75' stroke-width='5'/%3E%3Ccircle cx='60' cy='60' r='7' fill='%23ffffff'/%3E%3C/svg%3E";
+
 const handleCoverImgError = (e: React.SyntheticEvent<HTMLImageElement>) => {
   const img = e.currentTarget;
-  if (img.dataset.fallbackApplied === '1') return;
+  if (img.dataset.fallbackApplied === '2') return;
+  if (img.dataset.fallbackApplied === '1' || img.getAttribute('src') === COVER_VIRAL) {
+    img.dataset.fallbackApplied = '2';
+    img.src = FALLBACK_COVER_DATA_URI;
+    return;
+  }
   img.dataset.fallbackApplied = '1';
   img.src = COVER_VIRAL;
 };
@@ -159,7 +167,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
   }, []);
 
   return (
-    <footer className="fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#0D0E12]/95 backdrop-blur-md border-t border-neutral-200/80 dark:border-neutral-800 shadow-[0_-4px_24px_rgba(0,0,0,0.05)] dark:shadow-[0_-4px_24px_rgba(0,0,0,0.35)]">
+    <footer className="fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-[#0D0E12] border-t border-neutral-200/80 dark:border-neutral-800 shadow-[0_-4px_24px_rgba(0,0,0,0.08)] dark:shadow-[0_-4px_24px_rgba(0,0,0,0.45)]">
       {/* Subtle warm ambient sweep during track crossfade */}
       {isCrossfading && (
         <div

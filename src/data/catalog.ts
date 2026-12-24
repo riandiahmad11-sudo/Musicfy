@@ -1,12 +1,19 @@
 import { Album, Artist, ArtistReleaseNotification, LyricLine, MusicSource, Track } from '../types';
 import { encodeMediaRef } from '../utils/mediaCloak';
 
-export const COVER_HERO = '/src/assets/images/hero_musicfy_studio_1795342592900.jpg';
-export const COVER_VIRAL = '/src/assets/images/album_viral_global_1795342592183.jpg';
-export const COVER_INDO_POP = '/src/assets/images/album_indo_pop_1795342592890.jpg';
-export const COVER_INDO_INDIE = '/src/assets/images/album_indo_indie_1795342592535.jpg';
-export const COVER_AKUSTIK = '/src/assets/images/album_akustik_senja_1795342592906.jpg';
-export const COVER_CITY_RNB = '/src/assets/images/album_city_rnb_1795342593269.jpg';
+import heroMusicfyImg from '../assets/images/hero_musicfy_studio_1795342592900.jpg';
+import albumViralImg from '../assets/images/album_viral_global_1795342592183.jpg';
+import albumIndoPopImg from '../assets/images/album_indo_pop_1795342592890.jpg';
+import albumIndoIndieImg from '../assets/images/album_indo_indie_1795342592535.jpg';
+import albumAkustikImg from '../assets/images/album_akustik_senja_1795342592906.jpg';
+import albumCityRnbImg from '../assets/images/album_city_rnb_1795342593269.jpg';
+
+export const COVER_HERO = heroMusicfyImg;
+export const COVER_VIRAL = albumViralImg;
+export const COVER_INDO_POP = albumIndoPopImg;
+export const COVER_INDO_INDIE = albumIndoIndieImg;
+export const COVER_AKUSTIK = albumAkustikImg;
+export const COVER_CITY_RNB = albumCityRnbImg;
 
 export interface OttStation {
   id: string;

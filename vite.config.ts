@@ -118,9 +118,10 @@ export default defineConfig(({command}) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           cleanupOutdatedCaches: true,
+          clientsClaim: true,
           navigateFallback: `${base}index.html`,
           navigateFallbackDenylist: [
             /\/api\//,
@@ -130,11 +131,11 @@ export default defineConfig(({command}) => {
           ],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/.*/i,
+              urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^\/version\.json/i,
+              urlPattern: ({ url }) => url.pathname.endsWith('/version.json'),
               handler: 'NetworkOnly',
             },
             {
@@ -168,9 +169,7 @@ export default defineConfig(({command}) => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
-          navigateFallback: 'index.html',
+          enabled: false,
         },
       }),
       {

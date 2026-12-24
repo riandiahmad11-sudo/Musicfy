@@ -197,7 +197,13 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = React.memo(({
             referrerPolicy="no-referrer"
             onError={(e) => {
               const img = e.currentTarget;
-              if (img.dataset.fallbackApplied === '1') return;
+              if (img.dataset.fallbackApplied === '2') return;
+              if (img.dataset.fallbackApplied === '1' || img.getAttribute('src') === COVER_VIRAL) {
+                img.dataset.fallbackApplied = '2';
+                img.src =
+                  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FF5A00'/%3E%3Cstop offset='100%25' stop-color='%23181A22'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='120' height='120' rx='16' fill='url(%23g)'/%3E%3Ccircle cx='60' cy='60' r='24' fill='none' stroke='%23ffffff' stroke-opacity='0.75' stroke-width='5'/%3E%3Ccircle cx='60' cy='60' r='7' fill='%23ffffff'/%3E%3C/svg%3E";
+                return;
+              }
               img.dataset.fallbackApplied = '1';
               img.src = COVER_VIRAL;
             }}

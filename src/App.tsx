@@ -137,9 +137,17 @@ import {
 import { fetchLyricsWithFallback } from './utils/lyricsClient';
 import { audioVocalRemover } from './utils/vocalRemover';
 
+const FALLBACK_ART_DATA_URI =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FF5A00'/%3E%3Cstop offset='100%25' stop-color='%23181A22'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='120' height='120' rx='16' fill='url(%23g)'/%3E%3Ccircle cx='60' cy='60' r='24' fill='none' stroke='%23ffffff' stroke-opacity='0.75' stroke-width='5'/%3E%3Ccircle cx='60' cy='60' r='7' fill='%23ffffff'/%3E%3C/svg%3E";
+
 const handleTrackImgError = (e: React.SyntheticEvent<HTMLImageElement>) => {
   const img = e.currentTarget;
-  if (img.dataset.fallbackApplied === '1') return;
+  if (img.dataset.fallbackApplied === '2') return;
+  if (img.dataset.fallbackApplied === '1' || img.getAttribute('src') === COVER_VIRAL) {
+    img.dataset.fallbackApplied = '2';
+    img.src = FALLBACK_ART_DATA_URI;
+    return;
+  }
   img.dataset.fallbackApplied = '1';
   img.src = COVER_VIRAL;
 };
@@ -2499,13 +2507,7 @@ export default function App() {
         audioRef.current.currentTime = 0;
         audioRef.current.src = '';
       }
-      if (ytReadyRef.current && ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.stopVideo?.();
-        } catch {
-          // ignore
-        }
-      }
+      // Keep YouTube iframe mounted and warm without calling stopVideo() so Chrome preserves autoplay user activation across track switches.
 
       setCurrentTrack(nextTrack);
       activeTrackRef.current = nextTrack;
@@ -2775,6 +2777,51 @@ export default function App() {
       window.clearTimeout(timer);
     };
   }, [currentTrack, queue, offlineMode]);
+
+  // Pre-resolve top visible personalized/chart tracks silently so tapping them starts synchronously inside Chrome's tap gesture
+  useEffect(() => {
+    if (offlineMode) return;
+    const pool = [...personalizedFeedTracks.slice(0, 6), ...catalogTracks.slice(0, 6)];
+    const toResolve = pool.filter(
+      (trk) =>
+        trk &&
+        trk.source !== 'musicfy_ai' &&
+        !trk.mediaRef &&
+        !resolvedYtCacheRef.current[trk.id] &&
+        !trk.streamUrl?.startsWith('/api/podcast/stream?') &&
+        !trk.streamUrl?.startsWith('/api/musician/stream/')
+    );
+    if (toResolve.length === 0) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      for (const trk of toResolve.slice(0, 6)) {
+        if (cancelled) break;
+        void resolveFullTrackCandidates(`${trk.title} ${trk.artist}`, {
+          durationSec: trk.durationSec,
+        })
+          .then((data) => {
+            if (cancelled || !data) return;
+            if (Array.isArray(data.candidates) && data.candidates.length > 0) {
+              ytCandidatesCacheRef.current[trk.id] = data.candidates;
+            }
+            const ref = data.candidates?.[0]?.ref || data.mediaRef;
+            if (ref && decodeMediaRef(ref)) {
+              resolvedYtCacheRef.current[trk.id] = {
+                ref,
+                durationSec: data.candidates?.[0]?.durationSec ?? data.durationSec ?? undefined,
+              };
+            }
+          })
+          .catch(() => {});
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [personalizedFeedTracks, catalogTracks, offlineMode]);
 
 
 
@@ -3441,6 +3488,7 @@ export default function App() {
         await loadAndPlayTrack(currentTrack, true);
         return;
       }
+      cuedRetryCountRef.current = 0;
       let state = -1;
       try {
         state = ytPlayerRef.current.getPlayerState?.() ?? -1;
@@ -3464,13 +3512,35 @@ export default function App() {
         bgResumeAttemptsRef.current = 0;
         clearBgRetryTimer();
         applyExactOutputVolume('stream');
+        if (!currentYtVideoIdRef.current && currentTrack.mediaRef) {
+          currentYtVideoIdRef.current = currentTrack.mediaRef;
+        }
         try {
           ytPlayerRef.current.playVideo?.();
         } catch {
           // ignore
         }
         setIsPlaying(true);
+        armStreamStartWatchdog(playRequestIdRef.current);
       } else {
+        const directRef = resolvedYtCacheRef.current[currentTrack.id]?.ref || currentTrack.mediaRef;
+        const decodedDirect = decodeMediaRef(directRef);
+        if (decodedDirect && !isNativeAndroidApk()) {
+          userPausedRef.current = false;
+          pausedByBackgroundRef.current = false;
+          bgResumeAttemptsRef.current = 0;
+          currentYtVideoIdRef.current = directRef || null;
+          applyExactOutputVolume('stream');
+          try {
+            ytPlayerRef.current.loadVideoById?.(decodedDirect, currentTimeRef.current || 0);
+            setIsPlaying(true);
+            setTrackLoading(false);
+            armStreamStartWatchdog(playRequestIdRef.current);
+            return;
+          } catch {
+            // fall through to full loader
+          }
+        }
         await loadAndPlayTrack(currentTrack, true);
       }
       return;
@@ -3508,6 +3578,7 @@ export default function App() {
     stopBgKeepAlive,
     clearBgRetryTimer,
     applyExactOutputVolume,
+    armStreamStartWatchdog,
     clearPodcastFallbackWatchdog,
   ]);
 
@@ -5213,7 +5284,7 @@ export default function App() {
       {/* Hidden Primary Stream Engine */}
       <div
         aria-hidden="true"
-        className="fixed bottom-0 right-0 w-[240px] h-[135px] opacity-[0.02] pointer-events-none select-none z-0 overflow-hidden"
+        className="fixed bottom-0 right-0 w-[200px] h-[120px] opacity-[0.005] pointer-events-none select-none z-0 overflow-hidden"
       >
         <div ref={ytContainerRef} />
       </div>
@@ -6003,11 +6074,12 @@ export default function App() {
                                     {idx + 1}
                                   </span>
                                   <img
-                                    src={trk.coverUrl}
+                                    src={cloakArtworkUrl(trk.coverUrl) || COVER_VIRAL}
                                     alt={trk.title}
                                     loading="lazy"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
+                                    onError={handleTrackImgError}
                                     className="w-8 h-8 rounded-lg object-cover border border-neutral-200 dark:border-neutral-700 shrink-0"
                                   />
                                   <div className="min-w-0">
@@ -6099,11 +6171,12 @@ export default function App() {
                                 <div className="flex items-center gap-2.5 min-w-0">
                                   {artist.artworkUrl ? (
                                     <img
-                                      src={artist.artworkUrl}
+                                      src={cloakArtworkUrl(artist.artworkUrl) || COVER_VIRAL}
                                       alt={artist.artistName}
                                       loading="lazy"
                                       decoding="async"
                                       referrerPolicy="no-referrer"
+                                      onError={handleTrackImgError}
                                       className="w-9 h-9 rounded-full object-cover border border-neutral-200 dark:border-neutral-700 shrink-0"
                                     />
                                   ) : (
@@ -6162,11 +6235,12 @@ export default function App() {
                               >
                                 <div className="flex items-center gap-2.5 min-w-0">
                                   <img
-                                    src={trk.coverUrl}
+                                    src={cloakArtworkUrl(trk.coverUrl) || COVER_VIRAL}
                                     alt={trk.title}
                                     loading="lazy"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
+                                    onError={handleTrackImgError}
                                     className="w-8 h-8 rounded-lg object-cover border border-neutral-200 dark:border-neutral-700 shrink-0"
                                   />
                                   <div className="min-w-0">
@@ -7075,11 +7149,12 @@ export default function App() {
                         >
                           <div className="flex items-center gap-3 min-w-0">
                             <img
-                              src={album.coverUrl}
+                              src={cloakArtworkUrl(album.coverUrl) || COVER_VIRAL}
                               alt={album.title}
                               loading="lazy"
                               decoding="async"
                               referrerPolicy="no-referrer"
+                              onError={handleTrackImgError}
                               className="w-12 h-12 rounded-lg object-cover shrink-0 border border-neutral-200 dark:border-neutral-700"
                             />
                             <div className="min-w-0">
@@ -7210,11 +7285,12 @@ export default function App() {
                         >
                           <div className="flex items-center gap-3">
                             <img
-                              src={station.coverUrl}
+                              src={cloakArtworkUrl(station.coverUrl) || COVER_VIRAL}
                               alt={station.name}
                               loading="lazy"
                               decoding="async"
                               referrerPolicy="no-referrer"
+                              onError={handleTrackImgError}
                               className="w-10 h-10 rounded-lg object-cover shrink-0 border border-neutral-200 dark:border-neutral-700"
                             />
                             <div className="min-w-0">
@@ -7372,6 +7448,7 @@ export default function App() {
                                   loading="lazy"
                                   decoding="async"
                                   referrerPolicy="no-referrer"
+                                  onError={handleTrackImgError}
                                   className="w-14 h-14 rounded-xl object-cover shrink-0 bg-neutral-200 dark:bg-neutral-800"
                                 />
 
@@ -7473,11 +7550,12 @@ export default function App() {
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <img
-                                src={playable.coverUrl}
+                                src={cloakArtworkUrl(playable.coverUrl) || COVER_VIRAL}
                                 alt={item.title}
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
+                                onError={handleTrackImgError}
                                 className="w-12 h-12 rounded-lg object-cover shrink-0"
                               />
                               <div className="min-w-0">
