@@ -414,10 +414,13 @@ export default function App() {
   const activeEngineRef = useRef<'stream' | 'audio'>('stream');
   const [activeEngine, setActiveEngine] = useState<'stream' | 'audio'>('stream');
   const lastSeekAtMsRef = useRef<number>(0);
+  const streamLoadAtMsRef = useRef<number>(0);
+  const streamConfirmedPlayingRef = useRef<boolean>(false);
+  const streamEarlyEndRetryRef = useRef<number>(0);
   const directStreamFallbackRef = useRef<{
     reqId: number;
     trackId: string;
-    fallbackToIframe: () => void;
+    fallbackToIframe: (resumeAtSec?: number) => void;
   } | null>(null);
   const activeBlobUrlRef = useRef<string | null>(null);
   const resolvedStreamCacheRef = useRef<Record<string, string>>({});
@@ -1774,16 +1777,15 @@ export default function App() {
 
       if (playRequestIdRef.current !== reqId) return;
 
-      // Never use 30-second iTunes previewUrl for online catalog playback; allow direct HTML streams
-      // for Podcasts, Musician uploads, Studio AI, Offline Mode cache, or full-length resolved direct audio URLs.
+      // Never use 30-second iTunes previewUrl for catalog playback (online OR offline without blob);
+      // allow direct HTML streams only for Podcasts, Musician uploads, Studio AI, or full-length resolved direct audio URLs.
       const allowHtmlStream =
         isPodcastTrack ||
         isMusicianTrack ||
         track.source === 'musicfy_ai' ||
-        offlineMode ||
         Boolean(streamOverride);
       const streamUrl = allowHtmlStream
-        ? cloakAudioUrl(streamOverride ?? track.streamUrl ?? resolvedStreamCacheRef.current[track.id] ?? null)
+        ? cloakAudioUrl(streamOverride ?? track.streamUrl ?? null)
         : null;
 
       audio.pause();
@@ -1928,7 +1930,7 @@ export default function App() {
             const fb = directStreamFallbackRef.current;
             if (fb && fb.reqId === reqId && fb.trackId === track.id) {
               directStreamFallbackRef.current = null;
-              fb.fallbackToIframe();
+              fb.fallbackToIframe(seekToSec);
               return;
             }
             setTrackLoading(false);
@@ -1975,7 +1977,7 @@ export default function App() {
         } catch {
           return;
         }
-        if (st === 1 || (Number.isFinite(tNow) && tNow >= 0.35)) {
+        if (st === 1 || st === 3 || (Number.isFinite(tNow) && tNow >= 0.35)) {
           return;
         }
         if (st === 5 || st === -1) {
@@ -2008,9 +2010,9 @@ export default function App() {
             } catch {
               // ignore
             }
-          }, 2600);
+          }, 3500);
         }
-      }, 4200);
+      }, 6000);
     },
     [clearStreamStartWatchdog, applyExactOutputVolume, showToast]
   );
@@ -2136,13 +2138,23 @@ export default function App() {
                 if (!currentYtVideoIdRef.current) return;
                 const state = ev.data;
                 if (state === 1) {
+                  // Ignore stale PLAYING event from a previous video while switching tracks
+                  const expectedVid = decodeMediaRef(currentYtVideoIdRef.current);
+                  let activeVid = '';
+                  try {
+                    const vd = (ev.target as unknown as { getVideoData?: () => { video_id?: string } }).getVideoData?.();
+                    if (vd && typeof vd.video_id === 'string') activeVid = vd.video_id;
+                  } catch {
+                    // ignore
+                  }
+                  if (expectedVid && activeVid && activeVid !== expectedVid) {
+                    return;
+                  }
                   clearStreamStartWatchdog();
                   cuedRetryCountRef.current = 0;
-                  if (isNativeAndroidApk()) {
-                    startBgKeepAlive();
-                  } else {
-                    stopBgKeepAlive();
-                  }
+                  streamConfirmedPlayingRef.current = true;
+                  streamEarlyEndRetryRef.current = 0;
+                  stopBgKeepAlive();
                   clearBgRetryTimer();
                   pausedByBackgroundRef.current = false;
                   bgResumeAttemptsRef.current = 0;
@@ -2182,7 +2194,7 @@ export default function App() {
                       perfMs: performance.now(),
                     };
                     const realDur = ev.target.getDuration?.() ?? 0;
-                    if (Number.isFinite(realDur) && realDur > 0) {
+                    if (Number.isFinite(realDur) && realDur > 15) {
                       setDuration(Math.round(realDur));
                     }
                   } catch {
@@ -2190,6 +2202,34 @@ export default function App() {
                   }
                 } else if (state === 2) {
                   clearStreamStartWatchdog();
+                  const sinceLoadMs = performance.now() - streamLoadAtMsRef.current;
+                  // Ignore brief involuntary start-bounce pauses while loading a new track
+                  if (
+                    !userPausedRef.current &&
+                    !videoClipOpenRef.current &&
+                    document.visibilityState === 'visible' &&
+                    sinceLoadMs < 2500 &&
+                    cuedRetryCountRef.current < 2
+                  ) {
+                    cuedRetryCountRef.current += 1;
+                    window.setTimeout(() => {
+                      if (
+                        activeEngineRef.current === 'stream' &&
+                        !userPausedRef.current &&
+                        !videoClipOpenRef.current &&
+                        ytReadyRef.current &&
+                        ytPlayerRef.current
+                      ) {
+                        try {
+                          applyExactOutputVolume('stream');
+                          ytPlayerRef.current.playVideo?.();
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    }, 180);
+                    return;
+                  }
                   const maxAttempts = isNativeAndroidApk() ? 60 : 5;
                   if (document.visibilityState === 'hidden' && !userPausedRef.current && !videoClipOpenRef.current) {
                     pausedByBackgroundRef.current = true;
@@ -2228,30 +2268,71 @@ export default function App() {
                     !userPausedRef.current &&
                     isPlayingRef.current &&
                     !videoClipOpenRef.current &&
-                    cuedRetryCountRef.current < 2
+                    cuedRetryCountRef.current < 3
                   ) {
                     cuedRetryCountRef.current += 1;
-                    try {
-                      applyExactOutputVolume('stream');
-                      ev.target.playVideo?.();
-                    } catch {
-                      // ignore
-                    }
+                    window.setTimeout(() => {
+                      if (
+                        activeEngineRef.current === 'stream' &&
+                        !userPausedRef.current &&
+                        isPlayingRef.current &&
+                        !videoClipOpenRef.current &&
+                        ytReadyRef.current &&
+                        ytPlayerRef.current
+                      ) {
+                        try {
+                          applyExactOutputVolume('stream');
+                          ytPlayerRef.current.playVideo?.();
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    }, 180);
                   }
                 } else if (state === 0) {
                   clearStreamStartWatchdog();
+                  const nowMs = performance.now();
+                  // Ignore stale ENDED event from the previous track immediately after track switch
+                  if (!streamConfirmedPlayingRef.current || nowMs - streamLoadAtMsRef.current < 2800) {
+                    return;
+                  }
+                  const expectedVid = decodeMediaRef(currentYtVideoIdRef.current);
+                  let activeVid = '';
+                  let realDur = 0;
+                  let curPos = 0;
                   try {
-                    const realDur = ev.target.getDuration?.() ?? 0;
-                    const curPos = ev.target.getCurrentTime?.() ?? 0;
-                    if (!Number.isFinite(realDur) || realDur <= 0 || curPos < 2) {
-                      return;
-                    }
+                    const vd = (ev.target as unknown as { getVideoData?: () => { video_id?: string } }).getVideoData?.();
+                    if (vd && typeof vd.video_id === 'string') activeVid = vd.video_id;
+                    realDur = ev.target.getDuration?.() ?? 0;
+                    curPos = ev.target.getCurrentTime?.() ?? 0;
                   } catch {
+                    return;
+                  }
+                  if (expectedVid && activeVid && activeVid !== expectedVid) {
+                    return;
+                  }
+                  if (!Number.isFinite(realDur) || realDur <= 10 || curPos < 2) {
+                    return;
+                  }
+                  // If the stream stopped abnormally early before finishing, retry/resume at curPos once instead of skipping
+                  const endThreshold = Math.max(realDur - 8, realDur * 0.92);
+                  if (curPos < endThreshold) {
+                    if (streamEarlyEndRetryRef.current < 1 && !userPausedRef.current) {
+                      streamEarlyEndRetryRef.current += 1;
+                      try {
+                        ev.target.seekTo?.(curPos, true);
+                        applyExactOutputVolume('stream');
+                        ev.target.playVideo?.();
+                      } catch {
+                        // ignore
+                      }
+                    }
                     return;
                   }
                   setTrackLoading(false);
                   const rMode = repeatModeRef.current;
                   if (rMode === 'one') {
+                    lastSeekAtMsRef.current = nowMs;
                     try {
                       ev.target.seekTo?.(0, true);
                       ev.target.playVideo?.();
@@ -2308,6 +2389,9 @@ export default function App() {
                   if (nextCached.durationSec) setDuration(nextCached.durationSec);
                   currentYtVideoIdRef.current = nextCached.ref;
                   cuedRetryCountRef.current = 0;
+                  streamConfirmedPlayingRef.current = false;
+                  streamEarlyEndRetryRef.current = 0;
+                  streamLoadAtMsRef.current = performance.now();
                   try {
                     ytPlayerRef.current?.loadVideoById?.(nextCachedId, 0);
                     armStreamStartWatchdog(reqId);
@@ -2347,6 +2431,9 @@ export default function App() {
                       if (nextDur) setDuration(nextDur);
                       currentYtVideoIdRef.current = nextRef;
                       cuedRetryCountRef.current = 0;
+                      streamConfirmedPlayingRef.current = false;
+                      streamEarlyEndRetryRef.current = 0;
+                      streamLoadAtMsRef.current = performance.now();
                       try {
                         ytPlayerRef.current?.loadVideoById?.(decodedNext, 0);
                         armStreamStartWatchdog(reqId);
@@ -2488,6 +2575,9 @@ export default function App() {
       clearBgRetryTimer();
       clearStreamStartWatchdog();
       cuedRetryCountRef.current = 0;
+      streamConfirmedPlayingRef.current = false;
+      streamEarlyEndRetryRef.current = 0;
+      streamLoadAtMsRef.current = performance.now();
       needsAudioFadeInRef.current = autoPlay && document.visibilityState === 'visible';
       userPausedRef.current = !autoPlay;
       pausedByBackgroundRef.current = false;
@@ -2549,17 +2639,21 @@ export default function App() {
         return;
       }
 
-      const startStreamPlayback = async (mediaRefToken: string) => {
+      const startStreamPlayback = async (mediaRefToken: string, startAtSec = 0) => {
         const decodedId = decodeMediaRef(mediaRefToken);
         if (!decodedId) return;
         activeEngineRef.current = 'stream';
         setActiveEngine('stream');
         audioRef.current?.pause();
         currentYtVideoIdRef.current = mediaRefToken;
+        streamConfirmedPlayingRef.current = false;
+        streamEarlyEndRetryRef.current = 0;
+        streamLoadAtMsRef.current = performance.now();
+        if (startAtSec > 1) {
+          pendingResumeSeekRef.current = { trackId: nextTrack.id, sec: startAtSec };
+        }
         if (!autoPlay) {
           stopBgKeepAlive();
-        } else if (isNativeAndroidApk()) {
-          startBgKeepAlive();
         }
         applyExactOutputVolume('stream');
 
@@ -2567,11 +2661,11 @@ export default function App() {
         if (ytReadyRef.current && ytPlayerRef.current) {
           try {
             if (autoPlay) {
-              ytPlayerRef.current.loadVideoById?.(decodedId, 0);
+              ytPlayerRef.current.loadVideoById?.(decodedId, Math.max(0, startAtSec));
               setIsPlaying(true);
               armStreamStartWatchdog(reqId);
             } else {
-              ytPlayerRef.current.cueVideoById?.(decodedId, 0);
+              ytPlayerRef.current.cueVideoById?.(decodedId, Math.max(0, startAtSec));
               setIsPlaying(false);
             }
             setTrackLoading(false);
@@ -2604,11 +2698,11 @@ export default function App() {
           currentYtVideoIdRef.current = mediaRefToken;
           try {
             if (autoPlay) {
-              ytPlayerRef.current.loadVideoById?.(decodedId, 0);
+              ytPlayerRef.current.loadVideoById?.(decodedId, Math.max(0, startAtSec));
               setIsPlaying(true);
               armStreamStartWatchdog(reqId);
             } else {
-              ytPlayerRef.current.cueVideoById?.(decodedId, 0);
+              ytPlayerRef.current.cueVideoById?.(decodedId, Math.max(0, startAtSec));
               setIsPlaying(false);
             }
           } catch {
@@ -2631,8 +2725,8 @@ export default function App() {
             directStreamFallbackRef.current = {
               reqId,
               trackId: nextTrack.id,
-              fallbackToIframe: () => {
-                void startStreamPlayback(mediaRefToken);
+              fallbackToIframe: (resumeAtSec = 0) => {
+                void startStreamPlayback(mediaRefToken, resumeAtSec);
               },
             };
             await playHtmlAudioFallback(nextTrack, autoPlay, direct.url, 0, reqId);
@@ -3530,6 +3624,9 @@ export default function App() {
           pausedByBackgroundRef.current = false;
           bgResumeAttemptsRef.current = 0;
           currentYtVideoIdRef.current = directRef || null;
+          streamConfirmedPlayingRef.current = false;
+          streamEarlyEndRetryRef.current = 0;
+          streamLoadAtMsRef.current = performance.now();
           applyExactOutputVolume('stream');
           try {
             ytPlayerRef.current.loadVideoById?.(decodedDirect, currentTimeRef.current || 0);
@@ -4026,29 +4123,63 @@ export default function App() {
           const ytState = ytPlayerRef.current.getPlayerState();
           const ytTime = ytPlayerRef.current.getCurrentTime();
           const ytDur = ytPlayerRef.current.getDuration();
-          if (Number.isFinite(ytTime) && ytTime >= 0) {
+          const nowMs = performance.now();
+          const expectedVid = decodeMediaRef(currentYtVideoIdRef.current);
+          let activeVid = '';
+          try {
+            const vd = (ytPlayerRef.current as unknown as { getVideoData?: () => { video_id?: string } }).getVideoData?.();
+            if (vd && typeof vd.video_id === 'string') activeVid = vd.video_id;
+          } catch {
+            // ignore
+          }
+          const isMatchingVideo = !expectedVid || !activeVid || activeVid === expectedVid;
+          const pastLoadGrace = nowMs - streamLoadAtMsRef.current > 2800;
+
+          if (isMatchingVideo && streamConfirmedPlayingRef.current && Number.isFinite(ytDur) && ytDur > 15) {
+            dur = ytDur;
+            if (Math.abs(ytDur - durationRef.current) > 1.5) {
+              setDuration(Math.round(ytDur));
+            }
+          }
+
+          if (isMatchingVideo && (streamConfirmedPlayingRef.current || pastLoadGrace) && Number.isFinite(ytTime) && ytTime >= 0) {
             pos = ytTime;
             // Update React time from background watchdog only when rAF is paused or clock drifted > 1s
             if (document.visibilityState === 'hidden' || Math.abs(ytTime - currentTimeRef.current) > 1.0) {
               currentTimeRef.current = ytTime;
-              playbackAnchorRef.current = { engineTime: ytTime, perfMs: performance.now() };
+              playbackAnchorRef.current = { engineTime: ytTime, perfMs: nowMs };
               setCurrentTime(ytTime);
             }
           }
-          if (Number.isFinite(ytDur) && ytDur > 0) {
-            dur = ytDur;
-          }
-          if (ytState === 0 || (dur > 10 && pos >= dur - 0.8 && ytState !== 3)) {
+
+          const hasRealDur = isMatchingVideo && Number.isFinite(ytDur) && ytDur > 15;
+          const reachedRealEnd =
+            hasRealDur &&
+            streamConfirmedPlayingRef.current &&
+            pastLoadGrace &&
+            nowMs - lastSeekAtMsRef.current > 2500 &&
+            ((ytState === 0 && pos >= Math.max(ytDur - 8, ytDur * 0.92)) ||
+              (ytState !== 3 && ytState !== 5 && ytState !== -1 && pos >= ytDur - 0.45));
+
+          if (reachedRealEnd) {
             const rMode = repeatModeRef.current;
             if (rMode === 'one') {
-              lastSeekAtMsRef.current = performance.now();
+              lastSeekAtMsRef.current = nowMs;
               currentTimeRef.current = 0;
-              playbackAnchorRef.current = { engineTime: 0, perfMs: performance.now() };
+              playbackAnchorRef.current = { engineTime: 0, perfMs: nowMs };
               ytPlayerRef.current.seekTo(0, true);
               applyExactOutputVolume('stream');
               ytPlayerRef.current.playVideo();
-            } else {
+            } else if (rMode === 'playlist') {
               handleNextRef.current();
+            } else {
+              const q = queueRef.current;
+              const idx = q.findIndex((t) => t.id === activeTrackRef.current?.id);
+              if (idx >= 0 && idx + 1 < q.length) {
+                handleNextRef.current();
+              } else {
+                setIsPlaying(false);
+              }
             }
             return;
           }
@@ -4069,7 +4200,7 @@ export default function App() {
       } else if (audioRef.current) {
         const audio = audioRef.current;
         pos = audio.currentTime;
-        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        if (Number.isFinite(audio.duration) && audio.duration > 15) {
           dur = audio.duration;
         }
         if (document.visibilityState === 'hidden' || Math.abs(pos - currentTimeRef.current) > 1.0) {
@@ -4078,6 +4209,19 @@ export default function App() {
           setCurrentTime(pos);
         }
         if (audio.ended) {
+          const fb = directStreamFallbackRef.current;
+          const expectedDur = activeTrackRef.current?.durationSec || 0;
+          if (
+            fb &&
+            fb.reqId === playRequestIdRef.current &&
+            fb.trackId === activeTrackRef.current?.id &&
+            expectedDur > 30 &&
+            pos < expectedDur - 15
+          ) {
+            directStreamFallbackRef.current = null;
+            fb.fallbackToIframe(pos);
+            return;
+          }
           handleNextRef.current();
           return;
         }
@@ -4112,14 +4256,12 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [isPlaying, applyExactOutputVolume]);
 
-  // Ensure Android background and lockscreen playback stay active when playing
+  // Stop silent keep-alive bridge whenever playback pauses or stops (avoid audio focus conflict during playback)
   useEffect(() => {
-    if (isPlaying) {
-      startBgKeepAlive();
-    } else {
+    if (!isPlaying) {
       stopBgKeepAlive();
     }
-  }, [isPlaying, startBgKeepAlive, stopBgKeepAlive]);
+  }, [isPlaying, stopBgKeepAlive]);
 
   // Sync MediaSession Metadata & PlaybackState across all devices (Android, iOS, macOS, Windows)
   useEffect(() => {
@@ -5306,15 +5448,31 @@ export default function App() {
         preload="auto"
         onEnded={() => {
           if (activeEngineRef.current !== 'audio') return;
-          if (repeatModeRef.current === 'one' && audioRef.current) {
+          const el = audioRef.current;
+          const fb = directStreamFallbackRef.current;
+          const expectedDur = activeTrackRef.current?.durationSec || 0;
+          if (
+            el &&
+            fb &&
+            fb.reqId === playRequestIdRef.current &&
+            fb.trackId === activeTrackRef.current?.id &&
+            expectedDur > 30 &&
+            el.currentTime < expectedDur - 15
+          ) {
+            // Direct online audio stream truncated early: seamlessly continue via IFrame from the same position
+            directStreamFallbackRef.current = null;
+            fb.fallbackToIframe(el.currentTime);
+            return;
+          }
+          if (repeatModeRef.current === 'one' && el) {
             const nowMs = performance.now();
             lastSeekAtMsRef.current = nowMs;
             currentTimeRef.current = 0;
             playbackAnchorRef.current = { engineTime: 0, perfMs: nowMs };
             setCurrentTime(0);
-            audioRef.current.currentTime = 0;
+            el.currentTime = 0;
             applyExactOutputVolume('audio');
-            audioRef.current.play().catch(() => {});
+            el.play().catch(() => {});
           } else if (repeatModeRef.current === 'playlist') {
             handleNextRef.current();
           } else {
@@ -5328,7 +5486,12 @@ export default function App() {
           }
         }}
         onLoadedMetadata={() => {
-          if (activeEngineRef.current === 'audio' && audioRef.current && isFinite(audioRef.current.duration)) {
+          if (
+            activeEngineRef.current === 'audio' &&
+            audioRef.current &&
+            isFinite(audioRef.current.duration) &&
+            audioRef.current.duration > 15
+          ) {
             setDuration(audioRef.current.duration);
           }
         }}
@@ -5443,8 +5606,9 @@ export default function App() {
           }
           const fb = directStreamFallbackRef.current;
           if (fb && fb.reqId === playRequestIdRef.current && fb.trackId === activeTrackRef.current?.id) {
+            const resumeAt = el.currentTime > 1 ? el.currentTime : 0;
             directStreamFallbackRef.current = null;
-            fb.fallbackToIframe();
+            fb.fallbackToIframe(resumeAt);
             return;
           }
           clearPodcastFallbackWatchdog();

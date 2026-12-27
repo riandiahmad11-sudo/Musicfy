@@ -161,9 +161,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -197,8 +194,6 @@ public class MusicPlaybackService extends Service {
     private MediaSession mediaSession;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
-    private AudioManager audioManager;
-    private AudioFocusRequest audioFocusRequest;
     private NotificationManager notificationManager;
 
     private String currentTitle = "Musicfy";
@@ -219,14 +214,6 @@ public class MusicPlaybackService extends Service {
             } else if (ACTION_STOP.equals(act)) {
                 dispatchAction("stop");
                 stopSelf();
-            }
-        }
-    };
-
-    private final AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
-        if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            if (currentlyPlaying) {
-                dispatchAction("pause");
             }
         }
     };
@@ -254,7 +241,6 @@ public class MusicPlaybackService extends Service {
         super.onCreate();
         serviceRunning = true;
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notificationManager != null) {
             NotificationChannel channel = new NotificationChannel(
@@ -457,22 +443,8 @@ public class MusicPlaybackService extends Service {
         if (wifiLock != null && !wifiLock.isHeld()) {
             wifiLock.acquire();
         }
-        if (audioManager != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (audioFocusRequest == null) {
-                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                        .setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build())
-                        .setOnAudioFocusChangeListener(focusListener)
-                        .build();
-                }
-                audioManager.requestAudioFocus(audioFocusRequest);
-            } else {
-                audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-            }
-        }
+        // Let the WebView's own media engine manage Android audio focus so this service
+        // does not collide with it and dispatch self-pause events.
     }
 
     private void releaseWakeLock() {
@@ -489,13 +461,6 @@ public class MusicPlaybackService extends Service {
         serviceRunning = false;
         currentlyPlaying = false;
         releaseWakeLock();
-        if (audioManager != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest);
-            } else {
-                audioManager.abandonAudioFocus(focusListener);
-            }
-        }
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
