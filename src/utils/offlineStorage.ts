@@ -108,13 +108,12 @@ export async function saveTrackOffline(
 ): Promise<OfflineTrackRecord> {
   let audioBlob: Blob | null = null;
   const cloakedStream = cloakAudioUrl(track.streamUrl);
-  if (
+  const isFullLengthDirectStream = Boolean(
     cloakedStream &&
-    (cloakedStream.startsWith('/api/media/stream?') ||
-      cloakedStream.startsWith('/api/dsp/proxy?') ||
-      cloakedStream.startsWith('/api/podcast/stream?') ||
-      cloakedStream.startsWith('/api/musician/stream/'))
-  ) {
+      (cloakedStream.startsWith('/api/podcast/stream?') ||
+        cloakedStream.startsWith('/api/musician/stream/'))
+  );
+  if (isFullLengthDirectStream && cloakedStream) {
     try {
       if (cloakedStream.startsWith('/api/podcast/stream?')) {
         audioBlob = await fetchAudioBlobChunked(cloakedStream, { maxTotalBytes: 64 * 1024 * 1024 });

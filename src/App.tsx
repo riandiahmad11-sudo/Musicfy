@@ -406,10 +406,11 @@ export default function App() {
   const ytInitPromiseRef = useRef<Promise<boolean> | null>(null);
   const streamStartWatchdogRef = useRef<number | null>(null);
   const cuedRetryCountRef = useRef<number>(0);
-  const pendingYtRef = useRef<{ ref: string; autoPlay: boolean; reqId: number } | null>(null);
+  const pendingYtRef = useRef<{ ref: string; autoPlay: boolean; reqId: number; startAtSec?: number } | null>(null);
   const playRequestIdRef = useRef<number>(0);
   const currentYtVideoIdRef = useRef<string | null>(null);
   const failedYtIdsRef = useRef<Record<string, Set<string>>>({});
+  const failedDirectStreamIdsRef = useRef<Set<string>>(new Set());
   const ytCandidatesCacheRef = useRef<Record<string, Array<{ ref: string; durationSec?: number }>>>({});
   const activeEngineRef = useRef<'stream' | 'audio'>('stream');
   const [activeEngine, setActiveEngine] = useState<'stream' | 'audio'>('stream');
@@ -417,6 +418,11 @@ export default function App() {
   const streamLoadAtMsRef = useRef<number>(0);
   const streamConfirmedPlayingRef = useRef<boolean>(false);
   const streamEarlyEndRetryRef = useRef<number>(0);
+  const streamMidErrorRetryRef = useRef<Record<string, number>>({});
+  const directAudioStallRef = useRef<{ lastTime: number; lastAdvanceMs: number }>({
+    lastTime: 0,
+    lastAdvanceMs: 0,
+  });
   const directStreamFallbackRef = useRef<{
     reqId: number;
     trackId: string;
@@ -1762,13 +1768,20 @@ export default function App() {
         if (shouldCheckSavedOffline || offlineIdSet.has(track.id)) {
           const offlineRec = await getOfflineTrack(track.id, activeUserUidRef.current);
           if (offlineRec) {
+            const rawType = (offlineRec.audioBlob.type || '').toLowerCase();
             const isLegacyPoisonedSynth =
-              offlineRec.track.source !== 'musicfy_ai' &&
+              track.source !== 'musicfy_ai' &&
               !isPodcastTrack &&
               !isMusicianTrack &&
               !offlineRec.track.streamUrl &&
-              offlineRec.audioBlob.type === 'audio/wav';
-            if (!isLegacyPoisonedSynth) {
+              rawType === 'audio/wav';
+            const isLegacyPreviewBlob =
+              track.source !== 'musicfy_ai' &&
+              !isPodcastTrack &&
+              !isMusicianTrack &&
+              (rawType.includes('m4p') ||
+                ((track.durationSec || 0) >= 90 && offlineRec.audioBlob.size < 1_300_000));
+            if (!isLegacyPoisonedSynth && !isLegacyPreviewBlob) {
               blob = offlineRec.audioBlob;
             }
           }
@@ -2116,14 +2129,15 @@ export default function App() {
                 if (pending && pending.reqId === playRequestIdRef.current) {
                   pendingYtRef.current = null;
                   const decodedPendingId = decodeMediaRef(pending.ref);
+                  const startPos = Math.max(0, pending.startAtSec ?? 0);
                   if (decodedPendingId) {
                     currentYtVideoIdRef.current = pending.ref;
                     try {
                       if (pending.autoPlay) {
-                        ev.target.loadVideoById?.(decodedPendingId, 0);
+                        ev.target.loadVideoById?.(decodedPendingId, startPos);
                         armStreamStartWatchdog(pending.reqId);
                       } else {
-                        ev.target.cueVideoById?.(decodedPendingId, 0);
+                        ev.target.cueVideoById?.(decodedPendingId, startPos);
                       }
                     } catch {
                       // ignore
@@ -2352,7 +2366,7 @@ export default function App() {
                   }
                 }
               },
-              onError: async () => {
+              onError: async (ev) => {
                 if (!isAppMountedRef.current) return;
                 if (activeEngineRef.current !== 'stream') return;
                 clearStreamStartWatchdog();
@@ -2364,10 +2378,32 @@ export default function App() {
                   return;
                 }
 
+                const errCode = Number(ev?.data ?? 0);
+                const resumeAt = Math.max(0, Math.floor(currentTimeRef.current || 0));
                 const failedRef =
                   currentYtVideoIdRef.current ||
                   resolvedYtCacheRef.current[trk.id]?.ref ||
                   trk.mediaRef;
+
+                // Retry the SAME video from resumeAt once on transient mid-song HTML5 playback errors (code 5)
+                if (errCode === 5 && resumeAt > 3 && failedRef) {
+                  const retryKey = `${trk.id}::${failedRef}`;
+                  const used = streamMidErrorRetryRef.current[retryKey] ?? 0;
+                  const decodedSame = decodeMediaRef(failedRef);
+                  if (used < 1 && decodedSame && ytPlayerRef.current) {
+                    streamMidErrorRetryRef.current[retryKey] = used + 1;
+                    pendingResumeSeekRef.current = { trackId: trk.id, sec: resumeAt };
+                    streamConfirmedPlayingRef.current = false;
+                    streamLoadAtMsRef.current = performance.now();
+                    try {
+                      ytPlayerRef.current.loadVideoById?.(decodedSame, resumeAt);
+                      armStreamStartWatchdog(reqId);
+                      return;
+                    } catch {
+                      // fall through to alternate candidate
+                    }
+                  }
+                }
 
                 if (!failedYtIdsRef.current[trk.id]) {
                   failedYtIdsRef.current[trk.id] = new Set<string>();
@@ -2376,8 +2412,9 @@ export default function App() {
                   failedYtIdsRef.current[trk.id].add(failedRef);
                 }
                 const failedSet = failedYtIdsRef.current[trk.id];
+                const safeStartSec = resumeAt > 3 ? resumeAt : 0;
 
-                // 1. Try next pre-resolved candidate instantaneously without network wait
+                // 1. Try next pre-resolved candidate instantaneously without losing playback position
                 const cachedCands = ytCandidatesCacheRef.current[trk.id] ?? [];
                 const nextCached = cachedCands.find((c) => !failedSet.has(c.ref));
                 const nextCachedId = nextCached ? decodeMediaRef(nextCached.ref) : null;
@@ -2392,8 +2429,11 @@ export default function App() {
                   streamConfirmedPlayingRef.current = false;
                   streamEarlyEndRetryRef.current = 0;
                   streamLoadAtMsRef.current = performance.now();
+                  if (safeStartSec > 0) {
+                    pendingResumeSeekRef.current = { trackId: trk.id, sec: safeStartSec };
+                  }
                   try {
-                    ytPlayerRef.current?.loadVideoById?.(nextCachedId, 0);
+                    ytPlayerRef.current?.loadVideoById?.(nextCachedId, safeStartSec);
                     armStreamStartWatchdog(reqId);
                   } catch {
                     // ignore
@@ -2401,7 +2441,7 @@ export default function App() {
                   return;
                 }
 
-                // 2. Otherwise resolve embed-friendly lyric/audio alternatives (backend proxy OR native Android/CORS mirrors)
+                // 2. Otherwise resolve embed-friendly lyric/audio alternatives
                 if (failedSet.size < 8) {
                   setTrackLoading(true);
                   try {
@@ -2434,8 +2474,11 @@ export default function App() {
                       streamConfirmedPlayingRef.current = false;
                       streamEarlyEndRetryRef.current = 0;
                       streamLoadAtMsRef.current = performance.now();
+                      if (safeStartSec > 0) {
+                        pendingResumeSeekRef.current = { trackId: trk.id, sec: safeStartSec };
+                      }
                       try {
-                        ytPlayerRef.current?.loadVideoById?.(decodedNext, 0);
+                        ytPlayerRef.current?.loadVideoById?.(decodedNext, safeStartSec);
                         armStreamStartWatchdog(reqId);
                       } catch {
                         // ignore
@@ -2675,7 +2718,7 @@ export default function App() {
           }
         }
 
-        pendingYtRef.current = { ref: mediaRefToken, autoPlay, reqId };
+        pendingYtRef.current = { ref: mediaRefToken, autoPlay, reqId, startAtSec: Math.max(0, startAtSec) };
         setTrackLoading(autoPlay);
         setIsPlaying(autoPlay);
 
@@ -2713,12 +2756,17 @@ export default function App() {
       };
 
       const playBestOnlineMedia = async (mediaRefToken: string) => {
-        if (isNativeAndroidApk() && !karaokeModeRef.current) {
+        if (
+          isNativeAndroidApk() &&
+          !karaokeModeRef.current &&
+          !failedDirectStreamIdsRef.current.has(mediaRefToken)
+        ) {
           setTrackLoading(autoPlay);
           const direct = await resolveDirectAudioStreamClient(mediaRefToken);
           if (playRequestIdRef.current !== reqId) return;
           if (direct?.url) {
             currentYtVideoIdRef.current = mediaRefToken;
+            directAudioStallRef.current = { lastTime: 0, lastAdvanceMs: performance.now() };
             if (direct.durationSec && direct.durationSec > 10) {
               setDuration(direct.durationSec);
             }
@@ -2726,6 +2774,7 @@ export default function App() {
               reqId,
               trackId: nextTrack.id,
               fallbackToIframe: (resumeAtSec = 0) => {
+                failedDirectStreamIdsRef.current.add(mediaRefToken);
                 void startStreamPlayback(mediaRefToken, resumeAtSec);
               },
             };
@@ -4199,17 +4248,33 @@ export default function App() {
         }
       } else if (audioRef.current) {
         const audio = audioRef.current;
+        const nowMs = performance.now();
         pos = audio.currentTime;
         if (Number.isFinite(audio.duration) && audio.duration > 15) {
           dur = audio.duration;
         }
         if (document.visibilityState === 'hidden' || Math.abs(pos - currentTimeRef.current) > 1.0) {
           currentTimeRef.current = pos;
-          playbackAnchorRef.current = { engineTime: pos, perfMs: performance.now() };
+          playbackAnchorRef.current = { engineTime: pos, perfMs: nowMs };
           setCurrentTime(pos);
         }
+        // Track direct-stream progress and seamlessly fall back to IFrame if HTTP stream stalls mid-song
+        const fb = directStreamFallbackRef.current;
+        if (fb && fb.reqId === playRequestIdRef.current && fb.trackId === activeTrackRef.current?.id) {
+          if (pos > directAudioStallRef.current.lastTime + 0.25) {
+            directAudioStallRef.current = { lastTime: pos, lastAdvanceMs: nowMs };
+          } else if (
+            !audio.paused &&
+            !audio.ended &&
+            !userPausedRef.current &&
+            nowMs - directAudioStallRef.current.lastAdvanceMs > 10000
+          ) {
+            directStreamFallbackRef.current = null;
+            fb.fallbackToIframe(pos);
+            return;
+          }
+        }
         if (audio.ended) {
-          const fb = directStreamFallbackRef.current;
           const expectedDur = activeTrackRef.current?.durationSec || 0;
           if (
             fb &&
@@ -4222,7 +4287,25 @@ export default function App() {
             fb.fallbackToIframe(pos);
             return;
           }
-          handleNextRef.current();
+          const rMode = repeatModeRef.current;
+          if (rMode === 'one') {
+            lastSeekAtMsRef.current = nowMs;
+            currentTimeRef.current = 0;
+            playbackAnchorRef.current = { engineTime: 0, perfMs: nowMs };
+            audio.currentTime = 0;
+            applyExactOutputVolume('audio');
+            void audio.play().catch(() => {});
+          } else if (rMode === 'playlist') {
+            handleNextRef.current();
+          } else {
+            const q = queueRef.current;
+            const idx = q.findIndex((t) => t.id === activeTrackRef.current?.id);
+            if (idx >= 0 && idx + 1 < q.length) {
+              handleNextRef.current();
+            } else {
+              setIsPlaying(false);
+            }
+          }
           return;
         }
         if (
@@ -5426,7 +5509,7 @@ export default function App() {
       {/* Hidden Primary Stream Engine */}
       <div
         aria-hidden="true"
-        className="fixed bottom-0 right-0 w-[200px] h-[120px] opacity-[0.005] pointer-events-none select-none z-0 overflow-hidden"
+        className="fixed bottom-0 right-0 w-[200px] h-[120px] opacity-[0.02] pointer-events-none select-none z-0 overflow-hidden"
       >
         <div ref={ytContainerRef} />
       </div>
@@ -5486,13 +5569,34 @@ export default function App() {
           }
         }}
         onLoadedMetadata={() => {
+          const el = audioRef.current;
+          if (!el || activeEngineRef.current !== 'audio' || !isFinite(el.duration)) return;
+          const trk = activeTrackRef.current;
+          const isSpecialFullAudio = Boolean(
+            !trk ||
+              trk.source === 'musicfy_ai' ||
+              trk.streamUrl?.startsWith('/api/podcast/stream?') ||
+              trk.sourceUrl === '#podcast' ||
+              trk.streamUrl?.startsWith('/api/musician/stream/') ||
+              trk.sourceUrl === '#musician-upload'
+          );
           if (
-            activeEngineRef.current === 'audio' &&
-            audioRef.current &&
-            isFinite(audioRef.current.duration) &&
-            audioRef.current.duration > 15
+            !isSpecialFullAudio &&
+            el.src.startsWith('blob:') &&
+            trk &&
+            trk.durationSec >= 90 &&
+            el.duration < Math.min(55, trk.durationSec * 0.55)
           ) {
-            setDuration(audioRef.current.duration);
+            el.pause();
+            setTrackLoading(false);
+            setIsPlaying(false);
+            showToast(
+              `Berkas offline "${trk.title}" hanya berisi pratinjau pendek (${Math.round(el.duration)} detik). Hapus lalu unduh ulang saat online.`
+            );
+            return;
+          }
+          if (el.duration > 15) {
+            setDuration(el.duration);
           }
         }}
         onCanPlay={() => {
